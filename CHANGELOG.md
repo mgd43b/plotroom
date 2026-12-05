@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.5 (2026-12-05)
+
+## What's Changed
+* fix: separate main CI evidence age from dispatch grace by @mgd43b in https://github.com/mgd43b/plotroom/pull/406
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.4.4...v0.4.5
+
 ## 0.4.4 (2026-12-05)
 
 ## What's Changed
