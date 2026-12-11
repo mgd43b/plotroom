@@ -88,7 +88,7 @@ Verify:
 8. **Docs**
    **Given** `docs/running.md`
    **When** an operator reads the hosted-daemon section
-   **Then** it shows how to turn the opt-in on for one endpoint which tokens `--token-id` can find, and to use `PLOTROOM_TOKEN` for any other
+   **Then** it shows how to turn the opt-in on for one endpoint, which tokens `--token-id` can find, and to use `PLOTROOM_TOKEN` for any other
    **And** it lists exactly what the opt-in discloses to the server: local paths (the session's directory and its worktree), the checkout state, and branch names (the current branch and the default branch)
    **And** it says that the opt-in is off by default, works only over HTTPS, and is not access control
    **And** the paragraph on older clients and remote daemons is updated to match.
