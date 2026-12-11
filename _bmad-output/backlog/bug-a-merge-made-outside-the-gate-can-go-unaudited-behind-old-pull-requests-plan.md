@@ -3,14 +3,14 @@ title: 'Read merges that wait for their outside-merge review first'
 type: bugfix
 ticket: '84'
 created: '2026-12-11'
-status: in-progress
+status: built
 baseline_revision: '6637161d839613eb3f29396c3c05750346dcb7a7'
 route: oneshot
 route_source: auto
 risk: medium
 review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: ['AGENTS.md']
 ---
@@ -41,14 +41,29 @@ Oneshot: about 50 lines in two source files, plus tests and docs.
   review queue, not from the `waiting-for-review` mark, which a never-read or unfinished PR does not carry.
   `TERMINAL_DETAIL_TARGETS` leaves them out.
 - A waiting merge held for a JUnit read (`waiting-for-junit:`) used to wait for the held pass too. It is now selected
-  like any other waiting merge, so its review does not depend on that backlog.
+  like any other waiting merge, and the held pass leaves it out, so its review does not depend on that backlog.
+- A merge read past its deadline that still waits goes last: the reviews have ended (`controller_merges` turned on, or
+  `ci_workflow` removed), and only they empty the queue.
 - Limits kept on purpose. The budget is two reads a poll, so a burst of more than about 12 outside merges at 600 s
-  can still leave some `unreadable`. A poll with a new merge and one left waiting reads only those two, so the
-  history is read in the polls that bring no new merge.
+  can still leave some `unreadable`, and a poll with two or more new merges reads no old PR. A merge whose read failed
+  is not read again in a poll that has a new merge to read.
 - `tests/test_waiting_merge_reads.py`: the end-to-end test drives the real pollers and SQLite store with 130 old PRs
   at 60 s and 20 at 600 s. On main's `src` both cases end `['unreadable']` (after 59 and 5 polls); with the fix both
-  are `['checks_failed']` on the first poll after the merge commit is known. It also checks that no poll reads more
-  than two closed PRs. The selection tests run against both stores.
+  are `['checks_failed']` on the first poll after the merge commit is known. It also checks that every poll
+  reads exactly two closed or merged PRs, the waiting merge included. The selection tests run against both stores.
+
+## Review Triage Log
+
+Quick lens, pass 1: 2 medium, 3 low. The lens ran in a fresh subagent.
+- medium, patch: with a new merge and an unreadable one in every poll, the history got no read, against criterion 3.
+  A retry now waits for a poll with no first read to make. The test brings a new unreadable merge in every poll.
+- medium, patch: the held JUnit pass could record a checks-only read of a waiting merge, which then counted as its
+  first read. The held selection now leaves waiting merges out, in both stores.
+- low, patch: a queue entry that nothing reviews any longer, after a settings change, kept its priority for good. It
+  now goes last once it was read past the deadline.
+- low, patch: the end-to-end test counted the old PRs only, so a third read would have passed. It now counts every
+  closed or merged PR.
+- low, patch: `docs/features.md` said older PRs are always still read. It now names the exception.
 
 ## Verification
 

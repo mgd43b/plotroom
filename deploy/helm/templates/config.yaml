@@ -75,13 +75,16 @@ data:
     key_file = {{ printf "%s/embedder-key" $directory | mustToJson }}
     {{- end }}
     {{- end }}
+    {{- $addresses := dict }}
     {{- with index $bridgeProjects $project }}
     [projects.{{ $project | quote }}.switchboard]
     board = {{ required "each bridge project needs an explicit board" .board | quote }}
     via_bridge = true
+    {{- range $worker, $address := .workers }}
+    {{- $_ := set $addresses (toString $worker) $address }}
+    {{- end }}
     {{- end }}
     {{- /* One table per worker: TOML refuses a second one for a worker both bridged and shared. */}}
-    {{- $addresses := (index $bridgeProjects $project | default dict).workers | default dict }}
     {{- $shared := index $sharedWorkers $project | default list }}
     {{- range $worker := concat (keys $addresses) $shared | uniq | sortAlpha }}
     [projects.{{ $project | quote }}.workers.{{ $worker | quote }}]

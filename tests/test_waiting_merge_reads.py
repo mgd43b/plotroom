@@ -26,7 +26,7 @@ from plotroom.core.github import (
 )
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_gate import GatePolicy
-from plotroom.core.outside_merge import PENDING_REVIEWS, pending_numbers
+from plotroom.core.outside_merge import PENDING_REVIEWS, REVIEW_DEADLINE, pending_numbers
 from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.store import Store
 from test_github_details import API, LATER, REPO
@@ -99,10 +99,10 @@ class _History(_Versioned):
             headers={"Link": ", ".join(links)} if page < last else {},
         )
 
-    def read_old(self) -> set[int]:
-        """The old pull requests whose details were read."""
-        numbers = (path.split("/")[2] for path in self.seen if path.startswith("/pulls/"))
-        return {int(number) for number in numbers if int(number) >= OLD}
+    def closed_read(self) -> set[int]:
+        """The closed and merged pull requests whose details were read."""
+        numbers = {int(path.split("/")[2]) for path in self.seen if path.startswith("/pulls/")}
+        return numbers if self.merged else numbers - {4}
 
 
 async def _open(store: Store, clock: FixedClock, repository: str = REPO) -> Ledger:
@@ -138,32 +138,33 @@ async def test_a_merge_behind_a_long_history_is_judged_before_its_deadline(
             )
             details = GitHubDetailPoller(ledger, clock, GitHubReadClient(API, REPO), credential)
 
-            async def poll() -> int:
-                """One poll; how many old pull requests it read."""
+            async def poll() -> set[int]:
+                """One poll; the closed and merged pull requests it read."""
                 provider.seen.clear()
                 assert await pulls.poll(client)
                 await details.poll(client)
-                read = len(provider.read_old())
+                read = provider.closed_read()
+                assert len(read) == TERMINAL_PULL_DETAIL_BUDGET  # no more, and none left unused
                 clock.advance(poll_seconds)
                 return read
 
-            assert await poll() == TERMINAL_PULL_DETAIL_BUDGET  # the history, PR #4 open
+            assert 4 not in await poll()  # the history, with PR #4 open
             provider.merged = True
-            assert await poll() == TERMINAL_PULL_DETAIL_BUDGET
+            assert 4 not in await poll()
             waiting = await ledger.fetch_cursor(REPO, PENDING_REVIEWS)
             assert pending_numbers(waiting) == {4}  # its commit is known, so its review waits
 
-            polls = 0
+            polls, read = 0, set[int]()
             while not await reviews(ledger):
-                assert await poll() <= TERMINAL_PULL_DETAIL_BUDGET
+                read = await poll()
                 await ledger.refresh_merge_controller()
                 polls += 1
                 assert polls * poll_seconds <= 2 * 3600, "never judged"
             assert (await reviews(ledger), polls) == (["checks_failed"], 1)
             [item] = await outside_items(ledger)
             assert item.context["detail"] == "failed at the merge: lint"
-            # The merge spent one of the poll's two reads; the history has them back.
-            assert await poll() == TERMINAL_PULL_DETAIL_BUDGET
+            assert 4 in read  # it spent one of the poll's two reads
+            assert 4 not in await poll()  # and the history has both back
     finally:
         await ledger.stop()
         await store.close()
@@ -214,6 +215,9 @@ class _Rotation:
     async def selected(self) -> list[int]:
         return [pull.number for pull in await self.store.github_pull_targets(REPO)]
 
+    async def held(self) -> list[int]:
+        return [pull.number for pull in await self.store.github_held_pull_targets(REPO)]
+
     async def poll(self, unreadable: frozenset[int] = frozenset()) -> list[int]:
         """Read what the store selects. A waiting merge is judged by its read, unless it is
         ``unreadable``; every other pull request is marked done."""
@@ -251,7 +255,9 @@ async def test_waiting_merges_come_first_whatever_was_read_of_them(rotation: _Ro
     rotation.clock.advance(1)
     await rotation.queue(50)  # never read
     assert await rotation.selected() == [50, 1]
+    assert await rotation.held() == [52]
     await rotation.queue(50, 51, 52)
+    assert await rotation.held() == []  # a held read would spend its turn and judge nothing
     assert await rotation.poll() == [50, 51]
     assert await rotation.poll() == [52, 1]
     assert await rotation.poll() == [2, 3]
@@ -275,16 +281,33 @@ async def test_waiting_merges_take_turns_around_one_that_stays_unreadable(
 async def test_merges_that_stay_unreadable_leave_a_slot_to_the_history(
     rotation: _Rotation,
 ) -> None:
+    """Even with a new one in every poll, none of which is ever judged."""
     await rotation.merged(*range(1, 11))
     arrivals = range(50, 60)
-    broken = frozenset(arrivals)
     polls: list[list[int]] = []
-    for number in arrivals:  # a new one every third poll, and none is ever judged
+    for number in arrivals:
         await rotation.merged(number)
         await rotation.queue(number)
-        polls += [await rotation.poll(broken) for _ in range(3)]
-    assert polls[:6] == [[50, 1], [50, 2], [50, 3], [51, 50], [51, 4], [50, 5]]
-    assert [number for poll in polls for number in poll if number < 50] == list(range(1, 11))
-    # With the history read, they take both slots.
-    assert all(number in broken for number in polls[-1])
-    assert len(polls[-1]) == TERMINAL_PULL_DETAIL_BUDGET
+        polls.append(await rotation.poll(frozenset(arrivals)))
+    assert polls == [[number, number - 49] for number in arrivals]
+    # With no new merge they take turns in one slot, and in both once the history is read.
+    await rotation.merged(11, 12)
+    assert [await rotation.poll(frozenset(arrivals)) for _ in range(4)] == [
+        [50, 11],
+        [51, 12],
+        [52, 53],
+        [54, 55],
+    ]
+
+
+async def test_a_merge_nothing_judges_any_longer_loses_its_place(rotation: _Rotation) -> None:
+    """Settings that end the reviews leave the queue as it was; its merges then come last."""
+    await rotation.merged(*range(1, 7), 50)
+    await rotation.queue(50)
+    never = frozenset({50})
+    assert await rotation.poll(never) == [50, 1]
+    rotation.clock.advance(int(REVIEW_DEADLINE.total_seconds()))
+    assert await rotation.poll(never) == [50, 2]  # one read past the deadline
+    assert await rotation.poll(never) == [3, 4]
+    assert await rotation.poll(never) == [5, 6]
+    assert await rotation.poll(never) == [50]

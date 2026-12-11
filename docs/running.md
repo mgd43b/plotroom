@@ -668,7 +668,8 @@ Delete the disposable cluster when finished.
 ### Verify the chart's local client and bridge configuration
 
 Reuse the locally built image in the disposable kind cluster. The fixture
-installs into a fresh namespace, reads the rendered TOML, consumes a private
+installs into a fresh namespace, reads the rendered TOML, asks the server's
+config loader which workers are shared, consumes a private
 bridge token handoff from the Job, and forwards the Service only on loopback.
 It checks a bearer-authenticated snapshot with the configured Host, rejection
 of unlisted Hosts and ports, and a scripted relay round trip through a bridge

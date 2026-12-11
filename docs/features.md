@@ -610,9 +610,11 @@ Once the PR's checks and review threads have been read after the merge, it is ju
 
 A merge that waits to be judged is read ahead of other closed and merged PRs, however many the
 repository has, so without a webhook the next poll or two judges it. It uses one of the two reads
-a poll gives those PRs, and merges that a read left waiting share one of the two, so older PRs are
-still read. A burst of outside merges still takes turns: at `poll_seconds = 600` a poll reads two
-of them, about 12 before the hour ends, and the rest become `unreadable`. A
+a poll gives those PRs. A merge whose read failed is read again, in one of the two at most and after
+merges not read yet, so merges that stay unreadable do not stop older PRs from being read. Only a
+poll with two or more new outside merges reads no older PR. A burst of them takes turns: at
+`poll_seconds = 600` a poll reads two, about 12 before the hour ends, and the rest become
+`unreadable`. A
 [webhook](#wake-polling-from-github-webhooks) judges each as it lands.
 
 `required_checks` names the check runs or commit status contexts that count, as GitHub lists them;

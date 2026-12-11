@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from plotroom.core.events import FieldSpec, NewEvent, format_time
@@ -255,18 +255,27 @@ def terminal_targets(
 ) -> tuple[PullRequest, ...]:
     """The closed and merged pull requests one poll reads in full, at most its terminal budget.
 
-    A merge that waits to be judged has ``REVIEW_DEADLINE`` to be read, so it goes ahead of the
-    others, however many they are. Once a read since it was queued (``waiting`` pairs each merge
-    with its last attempt) has left it waiting, it shares a single slot with the others like it,
-    so merges that stay unreadable leave the rest of the history a slot in every poll that has no
-    new merge to read. Both inputs come least recently attempted first, which gives each its turn.
+    A merge that waits to be judged has ``REVIEW_DEADLINE`` to be read, so its first read since it
+    was queued goes ahead of the others, however many they are. ``waiting`` pairs each merge with
+    its last attempt. One that such a read left waiting is read again, but takes a single slot with
+    the others like it, and only in a poll with no first read to make: a merge that stays unreadable
+    never keeps the rest of the history from being read. One read past its deadline that still
+    waits is one nothing judges any longer (the project's settings changed), so it goes last. Both
+    inputs come least recently attempted first, which gives each its turn.
     """
     first: list[PullRequest] = []
     again: list[PullRequest] = []
+    ended: list[PullRequest] = []
     for pull, attempted in waiting:
-        read = attempted is not None and attempted > since[pull.number]
-        (again if read else first).append(pull)
-    ordered = (*first, *again[:1], *others, *again[1:])
+        queued = since[pull.number]
+        if attempted is None or attempted <= queued:
+            first.append(pull)
+        elif attempted < format_time(datetime.fromisoformat(queued) + REVIEW_DEADLINE):
+            again.append(pull)
+        else:
+            ended.append(pull)
+    retry = 0 if first else 1
+    ordered = (*first, *again[:retry], *others, *again[retry:], *ended)
     return ordered[:TERMINAL_PULL_DETAIL_BUDGET]
 
 

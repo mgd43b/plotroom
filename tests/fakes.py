@@ -1243,6 +1243,7 @@ class MemoryStore:
         )
 
     async def github_held_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
+        since = pending_since(self._fetch_cursors.get((repository, PENDING_REVIEWS)))
         held = [
             row
             for row in self._pulls.values()
@@ -1251,6 +1252,7 @@ class MemoryStore:
             and row.state in {"closed", "merged"}
             and (attempt := self._detail_cursor(repository, row)) is not None
             and attempt.watermark.startswith(JUNIT_WAIT)
+            and row.number not in since
         ]
         held.sort(key=lambda row: self._detail_priority(repository, row))
         return tuple(held[:HELD_JUNIT_PULL_BUDGET])

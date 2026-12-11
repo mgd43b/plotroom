@@ -151,20 +151,21 @@ def test_bridge_workers_render_as_they_did_before_shared_workers(tmp_path: Path)
     ("shared", "message"),
     [
         ({"gamma": ["agent"]}, 'sharedWorkers project "gamma" must also appear in projects'),
-        ({"alpha": ["Agent"]}, "/sharedWorkers/alpha/0.*does not match pattern"),
-        ({"alpha": ["agent-"]}, "/sharedWorkers/alpha/0.*does not match pattern"),
-        ({"alpha": ["worker:agent"]}, "/sharedWorkers/alpha/0.*does not match pattern"),
-        ({"alpha": [""]}, "/sharedWorkers/alpha/0.*does not match pattern"),
-        ({"alpha": ["agent", "agent"]}, "/sharedWorkers/alpha.*equal"),
-        ({"alpha": [7]}, "/sharedWorkers/alpha/0.*got number, want string"),
-        ({"alpha": "agent"}, "/sharedWorkers/alpha.*got string, want array"),
-        ({"alpha": {"agent": True}}, "/sharedWorkers/alpha.*got object, want array"),
-        (["agent"], "/sharedWorkers.*got array, want object"),
+        ({"alpha": ["Agent"]}, "sharedWorkers.alpha.0.*(?i:does not match pattern)"),
+        ({"alpha": ["agent-"]}, "sharedWorkers.alpha.0.*(?i:does not match pattern)"),
+        ({"alpha": ["worker:agent"]}, "sharedWorkers.alpha.0.*(?i:does not match pattern)"),
+        ({"alpha": [""]}, "sharedWorkers.alpha.0.*(?i:does not match pattern)"),
+        ({"alpha": ["agent", "agent"]}, "sharedWorkers.alpha.*(equal|unique)"),
+        ({"alpha": [7]}, "sharedWorkers.alpha.0.*string"),
+        ({"alpha": "agent"}, "sharedWorkers.alpha.*array"),
+        ({"alpha": {"agent": True}}, "sharedWorkers.alpha.*array"),
+        (["agent"], "sharedWorkers.*object"),
     ],
 )
 def test_a_shared_worker_the_daemon_would_refuse_fails_render(
     tmp_path: Path, shared: Any, message: str
 ) -> None:
+    """Loose on the wording, which belongs to the installed Helm's schema validator."""
     result = render(tmp_path, {"projects": ["alpha"], "sharedWorkers": shared})
     assert result.returncode != 0
     assert re.search(message, result.stderr), result.stderr

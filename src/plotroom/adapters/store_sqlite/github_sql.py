@@ -353,7 +353,8 @@ WAITING_DETAIL_TARGETS = text(
     """
 )
 # A PR held only for an open JUnit read has its own selection (HELD_JUNIT_TARGETS): it takes no
-# terminal slot, which new merges and closes want.
+# terminal slot, which new merges and closes want. A merge that waits to be judged is never held:
+# a held read leaves out its statuses and threads, so it would spend a turn and judge nothing.
 TERMINAL_DETAIL_TARGETS = text(
     _DETAIL_TARGETS
     + f"""
@@ -375,6 +376,7 @@ HELD_JUNIT_TARGETS = text(
     + f"""
     AND pr.state IN ('closed', 'merged')
     AND cursor.watermark LIKE '{JUNIT_WAIT}%'
+    AND NOT {_WAITS}
     """
     + _DETAIL_ORDER
 )
@@ -593,10 +595,12 @@ async def github_pull_targets(
 async def github_held_pull_targets(
     connection: AsyncConnection, repository: str
 ) -> tuple[PullRequest, ...]:
+    since = pending_since(await fetch_cursor(connection, repository, PENDING_REVIEWS))
     rows = await connection.execute(
         HELD_JUNIT_TARGETS,
         {
             "repository": repository,
+            "waiting": json.dumps(sorted(since)),
             "prefix": PULL_DETAIL_ATTEMPT_PREFIX,
             "limit": HELD_JUNIT_PULL_BUDGET,
         },
