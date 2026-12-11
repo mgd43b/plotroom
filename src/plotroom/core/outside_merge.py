@@ -267,7 +267,8 @@ async def queue_merge_review(
     # pull request payload no longer carries (#470), so nothing would read the evidence the review
     # waits for. Reopen it: the next read, woken or scheduled, reads its head's checks and
     # statuses and keeps the mark withheld until the merge is judged. Only a stamp is replaced:
-    # every other mark is read again already.
+    # an unfinished, released or review mark is read in a terminal slot already, and a JUnit hold
+    # becomes a review mark at the end of its held read, so a pass or two later.
     scope = f"{PULL_DETAIL_ATTEMPT_PREFIX}{context['number']}"
     detail = await uow.fetch_cursor(repository, scope)
     if (

@@ -55,8 +55,11 @@ Oneshot: narrow changes in four source files plus their tests, about 100 lines o
   passed only because its mock still sent `merge_commit_sha` in the list. Added a test for the scheduled path.
 - The issue body's first hypothesis was already fixed by `plan-gh-453-...-470-merge-gate-and-audit.md`
   (`test_a_merge_webhook_read_judges_the_merge_without_waiting_for_the_poll`).
-- The six new tests (two parametrized) and the three `test_explicit_rest_fallback_uses_provider_oid` cases fail on
-  main's `src` and pass with the fix.
+- Three new test functions in `tests/test_merge_audit_and_commit_reads.py` (four cases) and the three
+  `test_explicit_rest_fallback_uses_provider_oid` cases, whose mock now omits the field, fail on main's `src` and pass
+  with the fix.
+- Outside this ticket, by the lane brief: the `ci_log` tool docstring (backlog 82, drafted in the same PR) was to be
+  fixed here if it was a one-line text change.
 - API pin audit (GitHub's breaking-changes list for 2026-03-10, checked against the live API): only
   `merge_commit_sha` matters to Plotroom. Issue rows keep `pull_request`; Plotroom reads `assignees`, never the
   removed singular `assignee`; it reads no `has_downloads`, `rate`, or workflow dispatch.
@@ -75,6 +78,12 @@ Quick lens, pass 1: 2 medium, 2 low, 1 false.
   live in `adapters/github/__init__.py` and every request uses them.
 - false: the `ci_log` docstring is outside the plan. The lane brief asked for it to be fixed in this PR if it was a
   one-line text change, and backlog 82 records that.
+
+Quick lens, pass 2 (on 99a81dc; three findings repeat pass 1 and were already patched): 2 low, 1 false.
+- low, patch: the plan's test count was wrong. Corrected above.
+- low, patch: the comment in `queue_merge_review` said every other mark is read again already; a JUnit hold
+  waits for its held read to turn into a review mark first. Comment reworded; the path is correct.
+- false: `Refs #344` on the first commit. The lane brief requires `Refs #344` on this PR, which confirms #344.
 
 ## Verification
 
