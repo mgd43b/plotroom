@@ -9,6 +9,8 @@ from typing import Any, cast
 import httpx
 
 from plotroom.adapters.github import (
+    API_VERSION,
+    MERGE_COMMIT_API_VERSION,
     GitHubHTTPError,
     GitHubRateLimited,
     GitHubRefused,
@@ -23,10 +25,6 @@ from plotroom.core.github import MergeRecord, PullRequest, valid_git_sha
 type Row = dict[str, Any]
 MAX_PAGES = 30
 MAX_RESPONSE = 8 * 1024 * 1024
-API_VERSION = "2026-03-10"
-# The last REST version whose pull request payloads carry ``merge_commit_sha``; GitHub supports it
-# until 2028-03-10.
-MERGE_COMMIT_API_VERSION = "2022-11-28"
 
 
 class GitHubShapeError(ValueError):

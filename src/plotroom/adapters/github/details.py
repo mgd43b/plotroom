@@ -83,7 +83,6 @@ from plotroom.core.github import (
     apply_comments,
     apply_merge_sha_backfill,
     apply_woken_merge_record,
-    merge_record_complete,
     valid_git_sha,
 )
 from plotroom.core.github_projection import (
@@ -2106,7 +2105,7 @@ class GitHubDetailPoller:
         pull = await self.ledger.pull_request(api.repository, number)
         if pull is None:
             return
-        if pull.state == "merged" and not merge_record_complete(pull):
+        if pull.state == "merged" and pull.merge_commit_sha is None:
             pull = await self._woken_merge_record(client, token, pull)
         status_heads = await self._status_heads((pull,))
         # As a scheduled pass does: a merge waiting for its review has its statuses read with
@@ -2127,7 +2126,9 @@ class GitHubDetailPoller:
     async def _woken_merge_record(
         self, client: httpx.AsyncClient, token: str, pull: PullRequest
     ) -> PullRequest:
-        """Read a just-merged PR's merge record so a woken read can judge the merge (#470).
+        """Read the merge record of a just-merged PR with no merge commit, so a woken read can
+        judge the merge (#470). Only a missing commit starts it: a merger GitHub never names
+        (a deleted account) is the scheduled backfill's to give up on, not a read per delivery.
 
         REST version 2026-03-10 sends no ``merge_commit_sha``, so the PR read above leaves the
         merge waiting for its commit, and only this record has it. The read is outside the

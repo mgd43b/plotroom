@@ -83,6 +83,12 @@ async def _wait(event: asyncio.Event, seconds: float) -> None:
             await event.wait()
 
 
+API_VERSION = "2026-03-10"  # the REST version every read asks for
+# The last REST version whose pull request payloads carry ``merge_commit_sha``; GitHub supports it
+# until 2028-03-10.
+MERGE_COMMIT_API_VERSION = "2022-11-28"
+
+
 class GitHubUnavailable(Exception):
     """A provider error with a message safe to expose to the project."""
 
@@ -330,7 +336,7 @@ class PullRequestFetcher:
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2026-03-10",
+                    "X-GitHub-Api-Version": API_VERSION,
                 },
             )
             if self._budget is not None:

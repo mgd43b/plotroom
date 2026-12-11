@@ -2,7 +2,7 @@
 
 Status: DRAFT. Not published: the human publishes on a typed go-ahead.
 
-Source: the lane that fixed #470 and #344 on main `d2e69aa689f8f896f7dc0c639c151a81bde14922`. Backlog 81 was seen on PR #480. Backlog 82 is the tool text that #475 left behind; its fix rides in the same pull request.
+Source: the lane that fixed #470 (and confirmed #344 was already fixed by #346), on main `d2e69aa689f8f896f7dc0c639c151a81bde14922`. Backlog 81 was seen on PR #480. Backlog 82 is the tool text that #475 left behind; its fix rides in the same pull request.
 
 | Entry | Type | Title | Parent | Blocked by | Labels |
 |---|---|---|---|---|---|

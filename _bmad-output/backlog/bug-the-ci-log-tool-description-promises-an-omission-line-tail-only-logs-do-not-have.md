@@ -47,5 +47,5 @@ The fix for #475 changed `docs/tools.md` and not the tool text.
 
 ## Notes
 
-- Fixed in the same pull request that drafts this entry (the fix for #470 and #344): a docstring change of a few lines, with no behavior change. Publish it as done-when-merged, or close it with that PR's evidence.
+- Fixed in the same pull request that drafts this entry (the fix for #470): a docstring change of a few lines, with no behavior change. Publish it as done-when-merged, or close it with that PR's evidence.
 - Risk: low, because text only.

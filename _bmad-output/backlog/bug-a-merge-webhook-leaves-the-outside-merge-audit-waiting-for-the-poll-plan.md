@@ -3,7 +3,7 @@ title: 'Read the merge record in a webhook-woken read of a merged PR'
 type: bugfix
 ticket: '75'
 created: '2026-12-10'
-status: in-progress
+status: built
 baseline_revision: 'd2e69aa689f8f896f7dc0c639c151a81bde14922'
 route: oneshot
 route_source: auto
@@ -60,6 +60,21 @@ Oneshot: narrow changes in four source files plus their tests, about 100 lines o
 - API pin audit (GitHub's breaking-changes list for 2026-03-10, checked against the live API): only
   `merge_commit_sha` matters to Plotroom. Issue rows keep `pull_request`; Plotroom reads `assignees`, never the
   removed singular `assignee`; it reads no `has_downloads`, `rate`, or workflow dispatch.
+
+## Review Triage Log
+
+Quick lens, pass 1: 2 medium, 2 low, 1 false.
+- medium, patch: `docs/features.md` still called merge records history for PRs merged before the daemon saw them,
+  and did not say the backfill waits under twice the rate floor. Reworded. The gating itself predates this change
+  and is deferred (`deferred-work.md`).
+- medium, patch: `_forced_pull` read the record whenever it was incomplete, so a merger GitHub never names (a
+  deleted account) meant one read per delivery for good. It now reads only when the merge commit is missing, which
+  is all the audit needs.
+- low, patch: the write-list said this lane fixed #344; it confirmed #344 was already fixed by #346. Reworded.
+- low, patch: the API version was a constant in `read.py` only; `API_VERSION` and `MERGE_COMMIT_API_VERSION` now
+  live in `adapters/github/__init__.py` and every request uses them.
+- false: the `ci_log` docstring is outside the plan. The lane brief asked for it to be fixed in this PR if it was a
+  one-line text change, and backlog 82 records that.
 
 ## Verification
 
