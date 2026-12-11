@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.1 (2026-12-11)
+
+## What's Changed
+* fix: audit outside merges ahead of old pull requests, and declare shared workers in the Helm chart by @mgd43b in https://github.com/mgd43b/plotroom/pull/490
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.9.0...v0.9.1
+
 ## 0.9.0 (2026-12-11)
 
 ## What's Changed
