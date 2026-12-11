@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.1 (2026-12-11)
+
+## What's Changed
+* chore: pin Helm chart target to Plotroom 0.8.0 by @mgd43b in https://github.com/mgd43b/plotroom/pull/480
+* docs: re-run the epic 2 retrospective after the webhook replay by @mgd43b in https://github.com/mgd43b/plotroom/pull/482
+* fix: judge an outside merge when REST sends no merge commit (#470), confirm #344 by @mgd43b in https://github.com/mgd43b/plotroom/pull/483
+* docs: file the hosted checkout report story (#484) by @mgd43b in https://github.com/mgd43b/plotroom/pull/485
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.8.0...v0.8.1
+
 ## 0.8.0 (2026-12-11)
 
 ## What's Changed
