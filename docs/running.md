@@ -156,6 +156,8 @@ that could, naming the lane it meets. Declare such a worker:
 shared = true
 ```
 
+With the Helm chart, set [`sharedWorkers`](#declare-shared-workers) instead.
+
 A session that reports its checkout is **scoped** when its worker is declared `shared` or holds two
 or more open lanes. The daemon cannot otherwise tell a shared token from a lane's own, so declare
 the worker: without the flag, a shared worker with a single open lane is not scoped. A worker with
@@ -617,6 +619,30 @@ webhookIngress:
 Interval polling goes on as before. Leave `webhookIngress` off to reach the Service another way,
 such as a tunnel running in the cluster.
 
+### Declare shared workers
+
+To give several lane sessions one worker token (see [Share one worker token between lane
+sessions](#share-one-worker-token-between-lane-sessions)), list the worker under its project in
+`sharedWorkers`. The chart renders `shared = true` for it, so no hand edit of the ConfigMap is
+needed, and an upgrade keeps it.
+
+```yaml
+projects: [myapp, bridged]
+sharedWorkers:
+  myapp: [agent]
+  bridged: [agent, relay-worker]
+bridge:
+  projects:
+    bridged:
+      board: bridged-board
+      workers:
+        relay-worker: relay-peer
+```
+
+The project needs no bridge settings. A worker that is also in `bridge.projects` keeps its relay
+address. Changing the list restarts the server pod. Helm rejects a project missing from `projects`,
+a worker name Plotroom does not accept, and a name listed twice.
+
 ### Verify scheduled backups locally
 
 On the same disposable cluster, run the backup smoke helper in a fresh
@@ -642,7 +668,8 @@ Delete the disposable cluster when finished.
 ### Verify the chart's local client and bridge configuration
 
 Reuse the locally built image in the disposable kind cluster. The fixture
-installs into a fresh namespace, reads the rendered TOML, consumes a private
+installs into a fresh namespace, reads the rendered TOML, asks the server's
+config loader which workers are shared, consumes a private
 bridge token handoff from the Job, and forwards the Service only on loopback.
 It checks a bearer-authenticated snapshot with the configured Host, rejection
 of unlisted Hosts and ports, and a scripted relay round trip through a bridge
@@ -657,7 +684,8 @@ For a disposable client-acceptance install, use values such as these with the
 locally loaded image tag. Each project listed in `bridge.projects` must also
 appear in `projects`. That entry sets `via_bridge = true` and maps the selected
 worker names to their exact relay addresses. Projects without a bridge entry
-keep the existing behavior.
+keep the existing behavior. A bridge worker that several lane sessions share is also listed in
+[`sharedWorkers`](#declare-shared-workers).
 
 ```yaml
 projects: [bridge-fixture]

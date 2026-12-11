@@ -22,6 +22,15 @@
         }
       }
     },
+    "sharedWorkers": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"},
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$"}
+      }
+    },
     "webhookIngress": {
       "type": "object",
       "additionalProperties": false,

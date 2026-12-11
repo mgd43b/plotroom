@@ -302,7 +302,8 @@ two terminal PRs awaiting enrichment, and reads the checks of up to 16 merged PR
 for an open JUnit read and of up to four heads that no PR reads again but that still have
 open JUnit reads (see below). The gate refuses while the known open
 population exceeds 17, and all four groups continue rotating by their last
-attempt. The poller counts a cycle's own work against the polling interval: after the
+attempt. Of the terminal PRs, a [merge made outside the gate](#merges-made-outside-the-gate) that
+waits to be judged goes first. The poller counts a cycle's own work against the polling interval: after the
 pull request list poll and the details pass it waits what is left of the interval, and never
 less than a quarter of it. Each required observation is refreshed once per cycle, so its age
 just before the refresh is the cycle's period, the longer of `poll_seconds` and the cycle plus
@@ -606,6 +607,15 @@ Once the PR's checks and review threads have been read after the merge, it is ju
   the merge, so this is what the read after the merge found.
 - `unreadable`: the evidence could not be read within an hour of the merge being observed.
 - `passed`: none of these. No item opens.
+
+A merge that waits to be judged is read ahead of other closed and merged PRs, however many the
+repository has, so without a webhook the next poll or two judges it. It uses one of the two reads
+a poll gives those PRs. A merge whose read failed is read again, in one of the two at most and after
+merges not read yet, so merges that stay unreadable do not stop older PRs from being read. Only a
+poll with two or more new outside merges reads no older PR. A burst of them takes turns: at
+`poll_seconds = 600` a poll reads two, about 12 before the hour ends, and the rest become
+`unreadable`. A
+[webhook](#wake-polling-from-github-webhooks) judges each as it lands.
 
 `required_checks` names the check runs or commit status contexts that count, as GitHub lists them;
 a named check that never reported counts as unfinished, and `ignore_checks` does not remove it.
