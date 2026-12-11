@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "439"
 remote: "https://github.com/mgd43b/plotroom/issues/439"
-tracker_status: backlog
+tracker_status: done
 ---
 
 # Wake GitHub polling from signed webhooks

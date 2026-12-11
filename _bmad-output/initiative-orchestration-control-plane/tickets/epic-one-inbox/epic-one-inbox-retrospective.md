@@ -1,7 +1,7 @@
 ---
 epic: epic-one-inbox
-date: 2026-12-10
-verdict: not-accepted
+date: 2026-12-11
+verdict: accepted-with-open-items
 criteria: declared
 headless: true
 ---
@@ -10,7 +10,7 @@ headless: true
 
 ## Epic summary
 
-Reviewed main `40d0f7d5f08a696155962e4f281a43265573d2c6` and the 12 Requirements and nine Done-when lines in [One inbox](epic-one-inbox.md). All 25 native children of [#2][epic] are closed. BMad finds 25 built plans and no unfinished tickets. Two closed issues, [#274][c274] and [#323][c323], still mapped to backlog in the tree. This PR brings their `tracker_status` to `done`, consistent with the [Epic 3 tree](../epic-triggers/tickets/story-claude-lane-outbox-and-its-drain.md). Closure of #46 accepted the integrated suite's limited scope and explicitly kept the three live checks on #2. [#46 scope and owner decision][e46] · [Audited main CI][main]
+First recorded on December 10 against main `40d0f7d5f08a696155962e4f281a43265573d2c6` with the 12 Requirements and nine Done-when lines then in [One inbox](epic-one-inbox.md). Re-run on December 11 against main `d2e69aa689f8f896f7dc0c639c151a81bde14922`, which carries all 13 Requirements and ten Done-when lines. All 26 native children of [#2][epic] are closed (GitHub's sub-issue summary reports 26 of 26). BMad finds 26 built plans, no unfinished tickets, and none still only at `built`. Two closed issues, [#274][c274] and [#323][c323], still mapped to backlog in the tree at the first run, and that PR brought their `tracker_status` to `done`, consistent with the [Epic 3 tree](../epic-triggers/tickets/story-claude-lane-outbox-and-its-drain.md). At the re-run, story 2.26 ([#439][c439]) was closed after verification but still mapped to backlog; the re-run PR brings its `tracker_status` to `done` the same way. Closure of #46 accepted the integrated suite's limited scope and explicitly kept the three live checks on #2. [#46 scope and owner decision][e46] · [Audited main CI, first run][main] · [Audited main CI, re-run][main-rerun]
 
 The audit used the epic, `tickets.toml`, 25 story and plan pairs, the cited [architecture decisions][ad2], Git history, GitHub issue comments and recorded acceptance runs. The diff inventory compared recorded plan baselines with the corresponding implementation merges. Shared baselines use the same range. The #39 plan's baseline belongs to its independent local refresh witness, so the implementation diff uses the [merge's first parent][pr212]. Overlapping ranges and cross-epic batches were attributed by the first-parent PR diffs. Historical session logs were unavailable for process analysis.
 
@@ -42,6 +42,7 @@ Each row links the merged implementation and CI on that merge's exact main SHA. 
 | Pinned archive read correction (#279) | [#291](https://github.com/mgd43b/plotroom/pull/291) · `f89b4eb4b951363cc5ff83f228772cb7dd3e9fb6` | [CI 46595331745](https://github.com/mgd43b/plotroom/actions/runs/46595331745) |
 | Restart freshness, bounded merge backfill and archive repair (#307) | [#309](https://github.com/mgd43b/plotroom/pull/309) · `a5fd3dbcb1bd912af4561be9d503e9c32435426d` | [CI 46709245003](https://github.com/mgd43b/plotroom/actions/runs/46709245003) |
 | Invalid deployment-row warning aggregation (#323) | [#325](https://github.com/mgd43b/plotroom/pull/325) · `6ae0d51c7244bc47b13b4d57cc8f06b7a9f2079f` | No exact-merge CI recorded. [PR CI](https://github.com/mgd43b/plotroom/actions/runs/46927463811) and [subsequent main CI](https://github.com/mgd43b/plotroom/actions/runs/46965553238) passed. |
+| Signed GitHub webhook wake-ups (#439), released in 0.8.0 | [#449](https://github.com/mgd43b/plotroom/pull/449) · `9a988954fc8b8005cebbb89db412ea600bc4728c` | [CI 48676845051](https://github.com/mgd43b/plotroom/actions/runs/48676845051) |
 
 <details>
 <summary>Audited plan and implementation ranges</summary>
@@ -67,11 +68,13 @@ Ranges end at the applicable implementation merge. Some end at a shared merge an
 - 2.23 · `933752d97e9ff6b22804891809de936843b9c74b..81327dc08bbede630f58189c3b7c13c6c6cba078`
 - 2.24 · `6f1684c0ecab5df6e4e0bacc1d4f5c1370fa0153..a5fd3dbcb1bd912af4561be9d503e9c32435426d`
 - 2.25 · `ad2a6603252af9e257472d98892b2a90939424d2..6ae0d51c7244bc47b13b4d57cc8f06b7a9f2079f`
+- 2.26 · `9ca4cb49b1a95540dc68acf2a11198ca523967f3..9a988954fc8b8005cebbb89db412ea600bc4728c`. The range holds 25 commits and 8 merges, 4 of them measured on its first-parent spine. It includes the unrelated merges #442, #443 and #448, so the implementation is attributed by [#449's first-parent diff](https://github.com/mgd43b/plotroom/pull/449/files): the receiver, wake queue and forced-read budget under `src/plotroom/adapters/github/`, the serve and ledger wiring, the chart's webhook ingress and values, the docs, and `tests/test_github_webhooks.py`.
 
 </details>
 
 ### Issue closure evidence
 
+- [#439][c439] has a verification comment on the published 0.8.0 artifacts and a closing comment that points to it.
 - [#31][c31], [#39][c39], [#271][c271], [#272][c272], [#273][c273], [#274][c274], [#307][c307] and [#323][c323] have verification comments. #39's separate local witness ran on `f43bf770150c8346766095b3e32fc0b2d0e6f43c` with [green exact-main CI][app-ci]. The three #284 closure comments cite a later main run, and the index above links CI for #284's own merge.
 - [#29][c29], [#33][c33] and [#44][c44] have pre-closure requests. Their later results are recorded in the [tracer][e29], [checks][e33] and [SessionReader][e44] story Notes.
 - GitHub returned no comments for [#30][i30], [#32][i32], [#34][i34], [#35][i35], [#36][i36], [#37][i37], [#38][i38], [#40][i40], [#41][i41], [#42][i42], [#43][i43], [#45][i45], [#46][i46] or [#235][i235]. Their closed states are recorded on the issues. Their evidence comes from the linked plans, PRs and runs.
@@ -83,11 +86,31 @@ Ranges end at the applicable implementation merge. Some end at a shared merge an
 - **The archive needs maintenance when polling changes.** The archived witness failed at the #290 merge because its assertions still expected the prior merge-record behavior. #291 updated its pinned reads, and #309 removed a stale dependency on the old time window. Their successful integrated runs are on different commits from the failed run. This is resolved by the recorded witness updates. [Failed #290 integrated run][row290] · [#291 repair][pr291] · [#291 integrated run][row291] · [#307 verification][c307]
 - **Published GitHub reads corroborate the fixture evidence.** On December 6 the observer read `prs`, `pr_ci` and the stored gate in a trial on a private consumer repository. The fixture merge also surfaced in the lane snapshot. On December 10, the published 0.7.0 package recorded a new head before the poll caught up, read the merged PR on its lane, and projected separate workflow attempts across a rerun. When this retrospective was first recorded, the December records held no hosted bridge, hosted App renewal or committed deployment pair. The bridge and deployment witnesses were added later on December 10; see [Live witnesses on December 10](#live-witnesses-on-december-10-re-evaluated). [#426 observer][c426] · [#425 merge][c425] · [#368 head][c368] · [#382 lane][c382] · [#384 attempts][c384]
 
-The adversarial, edge-case and verification-gap lenses focused on the projection, read-only mirror, receipt and commit boundary, Claude replay and the deferred live checks. Architecture reconciliation covered the cited boundaries. The audit used recorded behavior and omitted a whole-repository duplication and size review.
+- **Signed wake-ups reuse the poller instead of trusting the delivery.** #449 adds one opt-in `POST /webhooks/github` route that checks the signature over the bounded raw body before parsing, routes by verified key and repository, and queues a coalesced, capped hint that the project's own poller turns into a targeted read through the existing fetchers and writer. A delivery body never becomes a fact, which keeps AD-2, AD-16 and AD-19 intact. The plan's quick-lens review recorded eight findings: seven patched, one rejected with its reason. Kody reviewed #449, and its one thread is resolved. Disposition: accept. [#449][pr449] · [Plan triage][p439] · [AD-19][ad19]
+- **On real GitHub, a merge delivery does not complete the outside-merge audit at once.** Found while verifying #439 on 0.8.0. A signed merge delivery from `mgd43b/plotroom-test` woke a poll that recorded the merge, but the audit waited for the next scheduled poll. The verifier traced this to the REST API version Plotroom pins: with it, GitHub's pull request response carries no `merge_commit_sha`, and the woken pass leaves the GraphQL merge-record read to the scheduled pass. On the loopback fixture the REST response carried the SHA, so the audit ran at once. This sits outside R13, which asks for a woken targeted poll and its projected observation, both shown. The outside-merge audit belongs to the merge gate. Disposition: defer, tracked on [#470][i470], which is open. Lesson: a loopback fixture shaped from older API responses can hide a field the pinned API version drops, so a live delivery stays part of verifying a GitHub read path. [#439 verification][c439]
+- **A woken poll can stop at the forced-read cap.** Live, one woken poll stopped early at the documented cap of 30 forced requests a minute, after two other woken polls had run in the same minute. This is criterion 5 of story 2.26 working as specified, and the interval poll covers what was skipped. Disposition: accept as-is. [#439 verification][c439] · [Story 2.26 criterion 5][s439]
+- **A suspected flaky test has no ticket yet.** The #439 plan records one failure of `tests/test_serve_http.py::test_sigterm_closes_the_open_project_file` in a local full parallel run. The test passed five times alone, and later full runs passed, so the failed assertion was not kept. Its daemon has no GitHub project, so the webhook change cannot reach it. AGENTS.md treats a flaky test as a bug that gets its own ticket, and none was found in the tree or on GitHub. Disposition: fix now, as action item 1. [Plan implementation notes][p439]
+
+The adversarial, edge-case and verification-gap lenses focused on the projection, read-only mirror, receipt and commit boundary, Claude replay and the deferred live checks. Architecture reconciliation covered the cited boundaries. The audit used recorded behavior and omitted a whole-repository duplication and size review. The December 11 re-run did not run the lenses again on #449's diff. For story 2.26 it relies on the plan's recorded quick-lens triage, Kody's review on #449 and the published-package replay, so that diff counts as reviewed by its build, not by this retrospective.
 
 ## Behavior verification
 
 The evidence includes the November protected runs and the December 6 and 10 published-package closure comments. The integrated runner expressly leaves the three external acceptance rows deferred. The retrospective itself ran no daemon. The December 10 live witnesses below were added afterward, under the owner's ruling that a local kind cluster running the published chart and image counts as hosted. [Runner verdict logic][runner] · [November integrated run][integrated] · [December integrated run][integrated-later]
+
+### Signed webhook replay witness, December 11
+
+Recorded in the [#439 verification][c439] on the published `plotroom==0.8.0` wheel. PyPI lists that wheel with sha256 `9867b11079f31b603874c7c624725ab60cb55d7ae28f8b2867b49ef7f73c0dd1`, uploaded 2026-12-11T03:07:53Z, and #449's merge `9a988954` is in tag `v0.8.0`. The daemon ran from the wheel via `uvx` with `poll_seconds = 600` and a `webhook_secret_file`, against a stateful loopback GitHub read fixture. The replay began after the startup poll had projected the fixture PR at its first head, with no `last_webhook_poll_at` set. This retrospective ran no daemon. It checked the comment against the replay output and the daemon's delivery log lines kept with the verification notes, and they agree.
+
+| Step | Observation |
+| --- | --- |
+| Signed `ping` | 200 with an empty body, no GitHub request, `last_webhook_poll_at` still unset. |
+| Signed repository-format `pull_request` delivery | After the fixture moved the PR to a new head: 202 with an empty body. `prs` showed the new head 1.0 s later, and the snapshot's `last_webhook_poll_at` was set, 3 s into the 600 s interval. |
+| Same delivery ID again | After the fixture moved the head again: 202, no GitHub request, head and timestamp unchanged. The log outcome was `duplicate`. |
+| Signed GitHub App-format delivery, new ID | 202. The third head was projected 1.0 s later, and `last_webhook_poll_at` advanced. |
+| Fresh delivery signed with the wrong secret | After the fixture moved to a fourth head: 401 with an empty body, no GitHub request, head and timestamp unchanged. The daemon's counter of forced polls started stayed at 2 from this delivery to the end of the run. |
+| No signature header; 2,097,389-byte body | 401; 413 both with `Content-Length` and chunked without it, no GitHub request. |
+| Timing | The run ended 16 s into the 600 s interval, and no scheduled poll ran in between. |
+| Logs | One line per delivery with event, delivery ID, outcome and running counts. The secret and any `sha256=` value appear 0 times. No repository webhook was created or configured. |
 
 ### Live witnesses on December 10, re-evaluated
 
@@ -140,7 +163,7 @@ The kind-hosted instance ran one project polling `mgd43b/plotroom-test` every 60
 | R10. Inbound worker messages or turn reports open a next item, wake watch and close on ack | #145 and #224 show an armed CLI waking on a worker turn report and a Switchboard delivery waking MCP wait, followed by ack. The 0.7.0 #424 closure confirms published-package ingest, next and bulk acknowledgment via `ack_kind`. On December 10 a real Codex message woke an armed published-package CLI `watch`, directly and through the kind bridge. [#43][i43] · [Intake][intake] · [Integrated run][integrated] · [#424][c424] · [December 10 witness](#codex-switchboard-witness-december-10) | Met |
 | R11. Infer inbound lanes from a PR branch or configured sender address | #145 and #147 provide the shared resolver. #238 shows one archived PR merge on the inferred lane from actual GitHub facts. Compose checks the inferred lane for a scripted sender without a supplied lane. #382 corroborates the merged PR and its owning lane in the published package. On December 10, real Codex messages with no lane landed on the lane inferred from the sender's channel address. [#30][i30] · [#35][i35] · [Protected run][integrated] · [Compose witness][bridge] · [#382][c382] | Met |
 | R12. Resolve a GitHub credential from a secret-manager reference | #290 covers successful resolution, failure and credential exclusion from config, logs and ledger. The published 0.1.2 wheel polled on the first run with one 1Password approval and no wrapper in a trial on a private consumer repository. [Resolver plan][p274] · [#274 live comment][c274] | Met |
-| R13. A signed repository or GitHub App delivery wakes a targeted poll, shown by local replay ahead of the next interval poll | Added on December 10 by #440. Story 2.26 ([#439](https://github.com/mgd43b/plotroom/issues/439)) is not yet built, and no replay is recorded. | Not met |
+| R13. A signed repository or GitHub App delivery wakes a targeted poll, shown by local replay ahead of the next interval poll | Added on December 10 by #440. #449 builds story 2.26, and its tests cover the event-to-read mapping, routing, coalescing, caps and health. On the published 0.8.0 wheel, a signed repository-format delivery and a signed App-format delivery each woke a poll that projected the fixture's new PR head within about a second, with `last_webhook_poll_at` set, 3 s and 9 s into a 600 s interval. The live run on `mgd43b/plotroom-test` also saw a signed merge delivery wake a poll about 9.5 minutes before the next scheduled poll. [#449][pr449] · [#439 verification][c439] · [Replay witness](#signed-webhook-replay-witness-december-11) | Met |
 
 ### Done when
 
@@ -155,7 +178,7 @@ The kind-hosted instance ran one project polling `mgd43b/plotroom-test` every 60
 | 7. A GitHub deployment and an owned lane deploy report each appear once | #154 fixture cases exercise GET-only deployment deduplication and one owned report over both MCP transports. The live #29 run records one owned report, but the deployments endpoint returned zero records. On December 10, published 0.7.0 recorded one fixture deployment and one owned report once each, with no duplicates after a re-poll and a restart. [#40][i40] · [Deployment tests][deploytests] · [Live report][live29] · [Comment on #2][c2deploy] | Met |
 | 8. An inbound worker message raises an item that wakes `plotroom watch` | The #46 runner uses an authenticated worker turn report as the `inbound_message` witness. #145 tests the armed CLI locally. The December Compose run verifies the armed CLI wake before its timer recheck and equality of its resume cursor and the persisted item sequence. The relay witness exercises MCP wait for a scripted worker message and CLI catch-up from the earlier cursor. On December 10 a real Codex message woke an armed published-package CLI `watch`, directly and through the kind bridge. [#43][i43] · [Intake][intake] · [Runner definition][runner] · [December run][integrated-later] | Met |
 | 9. A PR event and a switchboard message without a lane each land on the inferred lane | #145/#147 cover both inference routes. #238 verifies the merged PR on its inferred lane from pinned GitHub facts. Compose observes the configured sender's inferred lane on the committed event using the scripted participant. On December 10, real Codex messages with no lane were committed on the lane inferred from the sender's channel address. [#30][i30] · [#35][i35] · [Archived assertions][archive] · [Compose witness][bridge] · [Protected run][integrated] | Met |
-| 10. Local replay of signed GitHub deliveries against the published package advances a poll and projects the API result before the interval elapses; an invalid signature returns 401 and starts no poll | Added on December 10 by #440. It waits on story 2.26 ([#439](https://github.com/mgd43b/plotroom/issues/439)) being built and replayed. | Not met |
+| 10. Local replay of signed GitHub deliveries against the published package advances a poll and projects the API result before the interval elapses; an invalid signature returns 401 and starts no poll | Added on December 10 by #440. The replay ran against the published 0.8.0 wheel. Two signed deliveries each started a forced poll that projected the fixture's new head before the 600 s interval elapsed. A fresh delivery signed with the wrong secret returned 401 with no GitHub request, no new head and no new forced poll. [#439 verification][c439] · [Replay witness](#signed-webhook-replay-witness-december-11) | Met |
 
 ### Deferred live acceptance from November 28
 
@@ -173,7 +196,10 @@ The kind-hosted instance ran one project polling `mgd43b/plotroom-test` every 60
 
 ## Action items
 
-All three deferred acceptance items were met on December 10. R13 and row 10, added on December 10, wait on #439. The December replay maintenance is already recorded by #291 and #307.
+All three deferred acceptance items were met on December 10, and R13 and row 10 were met on December 11. The December replay maintenance is already recorded by #291 and #307.
+
+1. **Ticket the suspected flaky SIGTERM test.** Owner: the ticketer, through Sofia (`bmad-agent-po`), on the human's go-ahead. Draft a bug for `tests/test_serve_http.py::test_sigterm_closes_the_open_project_file` that asks for a capture under load with `-rf` kept in full. Proposed, not applied: no issue was opened by this retrospective.
+2. **Live merge audit after a webhook (#470).** Owner: the lane already working #470. No new action; listed so the epic's closure does not lose it.
 
 ## Follow-up dispositions
 
@@ -182,7 +208,10 @@ All three deferred acceptance items were met on December 10. R13 and row 10, add
 | Real Codex delivery and acknowledgment, including the hosted bridge | **Done December 10.** [December 10 witness](#codex-switchboard-witness-december-10) |
 | Hosted App polling across refresh | **Done December 10.** [December 10 App witness](#github-app-renewal-witness-december-10) |
 | Deployment and owned lane report, once each | **Done December 10.** [Comment on #2][c2deploy] |
-| Signed webhook wake-ups (R13, row 10) | **Open.** Build story 2.26 ([#439](https://github.com/mgd43b/plotroom/issues/439)), then record a local replay against the published package that shows a valid delivery's poll projected before the interval, and a 401 with no poll for an invalid signature. |
+| Signed webhook wake-ups (R13, row 10) | **Done December 11.** Built by #449, released in 0.8.0 and replayed against the published wheel. [Replay witness](#signed-webhook-replay-witness-december-11) |
+| Merge delivery leaves the outside-merge audit to the scheduled poll | **Deferred, tracked.** [#470][i470] is open and outside epic 2's criteria. |
+| Suspected flaky `test_sigterm_closes_the_open_project_file` | **Fix now, proposed.** Action item 1; no ticket exists yet. |
+| Forced poll stopped at the 30-request cap | **Accepted as-is.** Specified by story 2.26 criterion 5. |
 
 ## Decision records
 
@@ -190,20 +219,25 @@ The delivery, transaction and projection choices are recorded in the architectur
 
 ## Acceptance verdict
 
-**not-accepted** against the declared criteria. Re-evaluated on December 10 under the owner's "Yes, use kind" ruling: R2, R5, R9 and Done-when rows 2, 5 and 7 are now met. R13 and Done-when row 10, added by #440 on December 10, are the only remaining items. They are not met until story 2.26 (#439) is built and its signed-delivery replay is recorded. The owner's "Yes, close #2" applies once every criterion is met. [#46 scope][e46] · [Protected run][integrated] · [December 10 witnesses](#live-witnesses-on-december-10-re-evaluated)
+**accepted-with-open-items** against the declared criteria. All 13 Requirements and all ten Done-when lines are met in the linked evidence, every one of the epic's 26 tickets is finished, and no blocking finding is open. R2, R5 and R9 and Done-when rows 2, 5 and 7 were met on December 10 under the owner's "Yes, use kind" ruling. R13 and row 10 were met on December 11 by the replay against the published 0.8.0 wheel. The open items are tracked and do not block the epic: [#470][i470], which is outside the epic's criteria, and action item 1, the untracked flaky-test ticket. The owner's earlier approval to close #2 applied once every criterion was met, and that condition now holds.
+
+History: the first run on December 10 recorded **not-accepted**, first for R2, R5, R9 and rows 2, 5 and 7, and then for R13 and row 10 alone. [#46 scope][e46] · [Protected run][integrated] · [December 10 witnesses](#live-witnesses-on-december-10-re-evaluated)
 
 ## Open questions
 
-None. The remaining items depend on #439 being built.
+None that would change the verdict. Whether the untracked flaky test should hold the epic's closure is the coordinator's call. This retrospective treats it as a non-blocking open item, because the test's daemon has no GitHub project and the failure has not recurred.
 
 ## Assumptions
 
-- The explicit headless target `epic-one-inbox` resolves to #2. BMad reports no pending child tickets. The first verdict used the checked-in 12 Requirements and nine Done-when lines. The December 10 re-evaluation also counts R13 and the tenth Done-when line from #440.
+- The explicit headless target `epic-one-inbox` resolves to #2. BMad reports no pending child tickets. The first verdict used the checked-in 12 Requirements and nine Done-when lines. The December 10 re-evaluation also counts R13 and the tenth Done-when line from #440. The December 11 re-run counts all 13 and ten.
+- The December 11 re-run spot-checked rows 1–9 rather than re-auditing them. The cited CI runs for #449 and the integrated witnesses resolve and passed. The kind witness ledger extracts hold exactly one `switchboard.message` per run. The App witness ledger shows `github.pr_opened` for the fixture PR at 22:56:03.535Z and its check runs and file after it. The credential scan reports 0 hits outside its positive control.
+- The headless verdict is `accepted-with-open-items`, not `accepted`, because #470 and action item 1 stay open. No human decision was taken in this run.
 - R4, R10 and Done-when rows 8 and 9 use the bounded local and integrated observations defined by the acceptance runner. The table records which inputs were scripted and where packaged evidence stops.
 - The headless verdict follows the skill's rejected outcome for unmet declared criteria, using the requested spelling `not-accepted`. As first recorded, the three dispositions retained the epic checks. After December 10, all three are met, and only R13 and row 10 from #440 remain.
 
 [epic]: https://github.com/mgd43b/plotroom/issues/2
 [main]: https://github.com/mgd43b/plotroom/actions/runs/48568930860
+[main-rerun]: https://github.com/mgd43b/plotroom/actions/runs/48706977633
 [integrated]: https://github.com/mgd43b/plotroom/actions/runs/46114285478
 [integrated-later]: https://github.com/mgd43b/plotroom/actions/runs/46709409077
 [live29]: https://github.com/mgd43b/plotroom/actions/runs/45845942573
@@ -230,6 +264,12 @@ None. The remaining items depend on #439 being built.
 [c424]: https://github.com/mgd43b/plotroom/issues/424#issuecomment-7463538240
 [c425]: https://github.com/mgd43b/plotroom/issues/425#issuecomment-7463534778
 [c426]: https://github.com/mgd43b/plotroom/issues/426#issuecomment-7452304914
+[c439]: https://github.com/mgd43b/plotroom/issues/439#issuecomment-7612018488
+[i470]: https://github.com/mgd43b/plotroom/issues/470
+[pr449]: https://github.com/mgd43b/plotroom/pull/449
+[p439]: tickets/story-wake-github-polling-from-signed-webhooks-plan.md
+[s439]: tickets/story-wake-github-polling-from-signed-webhooks.md#acceptance-criteria
+[ad19]: ../../architecture-orchestration-control-plane/architecture-orchestration-control-plane.md#ad-19--signed-github-deliveries-wake-polls-adopted
 [e29]: tickets/story-tracer-a-merged-pr-on-a-test-repository-reaches-the-projecti.md#live-fixture-acceptance-2026-11-26
 [e33]: tickets/story-checks-runs-and-image-builds-on-main.md#live-fixture-observations-2026-11-26
 [e44]: tickets/story-local-sessionreader-adapter.md#notes
