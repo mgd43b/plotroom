@@ -19,7 +19,13 @@ from plotroom.app.clerk_import import run_import
 from plotroom.app.config import ConfigError, expand_path, load_config
 from plotroom.app.lock import LockError
 from plotroom.app.logging import setup_logging
-from plotroom.app.tokens import LocalCleanupError, TokenError, TokenRegistry, select_local_token
+from plotroom.app.tokens import (
+    LocalCleanupError,
+    TokenError,
+    TokenRegistry,
+    select_local_token,
+    select_token_by_id,
+)
 
 EXIT_FAILURE = 1
 EXIT_CONFIG = 2
@@ -40,6 +46,15 @@ def _positive_seconds(text: str) -> float:
     if not 0 < seconds < float("inf"):
         raise argparse.ArgumentTypeError("must be a positive number of seconds")
     return seconds
+
+
+def _add_report_checkout(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--report-checkout",
+        action="store_true",
+        help="trust the https endpoint in --url with this session's directory, worktree path and "
+        "branch names (default: only a local daemon is told)",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -83,6 +98,7 @@ def _parser() -> argparse.ArgumentParser:
         help="use only a daemon already running on this machine and a locally stored token; "
         "never start a daemon",
     )
+    _add_report_checkout(connect)
     command = commands.add_parser("import", help="import a clerk template into the local daemon")
     command.add_argument("--config", type=Path, help="TOML config file (default: PLOTROOM_CONFIG)")
     command.add_argument(
@@ -100,6 +116,7 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="require a running verified local daemon and a locally stored token",
     )
+    _add_report_checkout(watch)
     watch.add_argument("--cursor", type=int, help="resume after this board sequence")
     gate = commands.add_parser(
         "gate",
@@ -113,11 +130,12 @@ def _parser() -> argparse.ArgumentParser:
     gate.add_argument("--head", required=True, help="the head SHA the verdict must be for")
     gate.add_argument("--main", help="the default branch's SHA the verdict must be for")
     gate.add_argument("--config", type=Path, help="TOML config file (default: PLOTROOM_CONFIG)")
-    gate_target = gate.add_mutually_exclusive_group()
-    gate_target.add_argument("--token-id", help="local token ID (default: PLOTROOM_TOKEN_ID)")
-    gate_target.add_argument(
-        "--url", help="MCP endpoint, with PLOTROOM_TOKEN (default: the running local daemon)"
+    gate.add_argument("--token-id", help="local token ID (default: PLOTROOM_TOKEN_ID)")
+    gate.add_argument(
+        "--url",
+        help="MCP endpoint, with --token-id or PLOTROOM_TOKEN (default: the running local daemon)",
     )
+    _add_report_checkout(gate)
     bridge = commands.add_parser("bridge", help="relay local Switchboard mail to an MCP server")
     bridge.add_argument("--url", required=True, help="server MCP endpoint")
     bridge.add_argument("--board", required=True, help="the configured Switchboard board")
@@ -166,10 +184,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _token(args)
     if args.command == "watch":
         return _watch(
-            args.url, args.config, args.token_id, args.cursor, existing_local=args.existing_local
+            args.url,
+            args.config,
+            args.token_id,
+            args.cursor,
+            existing_local=args.existing_local,
+            report_checkout=args.report_checkout,
         )
     if args.command == "gate":
-        return _gate(args.pr, args.head, args.main, args.url, args.config, args.token_id)
+        return _gate(
+            args.pr,
+            args.head,
+            args.main,
+            args.url,
+            args.config,
+            args.token_id,
+            report_checkout=args.report_checkout,
+        )
     if args.command == "bridge":
         from plotroom.app.bridge import run_bridge
 
@@ -183,6 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.token_id,
         existing_local=args.existing_local,
         repository_root=args.repository_root,
+        report_checkout=args.report_checkout,
     )
 
 
@@ -290,6 +322,7 @@ def _watch(
     cursor: int | None,
     *,
     existing_local: bool = False,
+    report_checkout: bool = False,
 ) -> int:
     from mcp.client.client import Client
     from mcp.client.stdio import StdioServerParameters
@@ -298,6 +331,8 @@ def _watch(
     args = ["-m", "plotroom", "connect", "--stdio"]
     if existing_local:
         args.append("--existing-local")
+    if report_checkout:
+        args.append("--report-checkout")
     for flag, value in (("--url", url), ("--config", config), ("--token-id", token_id)):
         if value is not None:
             args.extend((flag, str(value)))
@@ -358,6 +393,8 @@ def _gate(
     url: str | None,
     config: Path | None,
     token_id: str | None,
+    *,
+    report_checkout: bool = False,
 ) -> int:
     """Read the merge gate once through the stdio proxy, print its answer and exit by it.
 
@@ -369,8 +406,11 @@ def _gate(
     from mcp_types import TextContent
 
     args = ["-m", "plotroom", "connect", "--stdio"]
-    if url is None:
+    if not url:  # an empty --url must not start a daemon either
         args.append("--existing-local")
+        url = None
+    if report_checkout:
+        args.append("--report-checkout")
     for flag, value in (("--url", url), ("--config", config), ("--token-id", token_id)):
         if value is not None:
             args.extend((flag, str(value)))
@@ -407,22 +447,44 @@ def _connect(
     *,
     existing_local: bool = False,
     repository_root: Path | None = None,
+    report_checkout: bool = False,
 ) -> int:
-    from plotroom.adapters.mcp.proxy import EndpointError, StdioProxy, UpstreamStartError
+    from plotroom.adapters.mcp.proxy import (
+        EndpointError,
+        StdioProxy,
+        UpstreamStartError,
+        check_endpoint,
+        display_url,
+    )
     from plotroom.app.daemon_start import DaemonLocation, ensure_daemon, require_daemon
 
     env = os.environ.copy()
     target = url or env.get("PLOTROOM_URL")
     bearer = env.get("PLOTROOM_TOKEN")
+    named = bool(url and token_id)  # both on the command line; inherited variables do not count
     token_id = token_id or env.get("PLOTROOM_TOKEN_ID")
     try:
         if existing_local and (target is not None or bearer is not None):
             raise TokenError("this connection requires a locally stored token and daemon")
-        if token_id is not None and (target is not None or bearer is not None):
-            raise TokenError("--token-id is for locally stored credentials and config-derived URLs")
+        if token_id is not None and bearer is not None:
+            raise TokenError("--token-id and PLOTROOM_TOKEN name two credentials; use one")
+        # An inherited variable must not choose which stored bearer goes out, or where it or the
+        # checkout goes. An empty --url falls back to PLOTROOM_URL, so it names no endpoint.
+        if token_id is not None and target is not None and not named:
+            raise TokenError(
+                "a stored token is used with a URL only when --token-id and --url are both on the "
+                "command line; PLOTROOM_TOKEN_ID and PLOTROOM_URL do not count"
+            )
+        if report_checkout and not url:
+            raise EndpointError("--report-checkout needs the endpoint it trusts in --url")
+        if named and token_id is not None and url is not None:
+            check_endpoint(url, credentialed=True, reports=report_checkout)
+            bearer = select_token_by_id(token_id, display_url(url))
         anchor = str(repository_root.absolute()) if repository_root is not None else None
         if target is not None:
-            proxy = StdioProxy(target, bearer=bearer, repository_root=anchor)
+            proxy = StdioProxy(
+                target, bearer=bearer, repository_root=anchor, report_checkout=report_checkout
+            )
         else:
             if config_path is not None:
                 config_path = config_path.resolve()

@@ -6,7 +6,7 @@ parent: none
 covers: []
 after: []
 assignee: ""
-refined: false
+refined: true
 hitl: false
 risk: high
 severity: P2
@@ -29,8 +29,10 @@ Lane sessions should work the same way against a hosted daemon as against a loca
 `docs/running.md` documents both limits. The trial's workaround is a supervised port-forward from a laptop, so that the daemon looks local.
 
 This story adds two things:
-- an opt-in that lets the operator name an HTTPS endpoint the client trusts with its checkout;
+- `--report-checkout` on `connect`, `watch` and `gate`, an opt-in that trusts the HTTPS endpoint in `--url` with the client's checkout;
 - `--token-id` with `--url`.
+
+It is scoped to the one consumer Plotroom has for now (see Notes), so it adds no endpoint list, no client configuration file and no new token store.
 
 The opt-in is off by default. With it off, nothing changes.
 
@@ -47,10 +49,10 @@ Verify:
    **And** a shared worker with two or more open lanes is read-only as today, and a bound token is refused as today
    **And** it behaves as the docs describe a remote endpoint while the opt-in is off.
 2. **The opt-in names one endpoint**
-   **Given** the operator turns the opt-in on for one endpoint
-   **When** the client connects to a URL that differs from the endpoint the opt-in names, such as another host, port or scheme, including through `PLOTROOM_URL`
-   **Then** the client reports nothing to that URL
-   **And** only the client's own configuration turns the opt-in on: a redirect to another origin, or anything else the server sends, never makes the client send the headers there.
+   **Given** `--report-checkout` on a `connect`, `watch` or `gate` command line
+   **When** the same command line has no `--url`, or an empty one, whatever `PLOTROOM_URL` says
+   **Then** the client refuses to start, and the endpoint in `--url` is the only one it ever reports to
+   **And** a redirect to another origin, or anything else the server sends, never makes the client send the headers there.
 3. **HTTPS only**
    **Given** the opt-in names a plaintext `http` URL to a host that is not loopback
    **When** the client starts
@@ -69,25 +71,24 @@ Verify:
    **And** after the session switches branch, the next request reports the new branch, with nothing cached
    **And** it offers `session_worktree` to Codex Desktop threads, as it does locally.
 6. **`--token-id` works with `--url`**
-   **Given** a bearer for a hosted endpoint stored on the client under a token ID
+   **Given** a bearer that is already in the client's token file under its token ID, whichever data directory it was issued for
    **When** `plotroom connect --stdio --url <endpoint> --token-id <id>` runs, directly or through `plotroom watch` or `plotroom gate`
    **Then** the client authenticates with that bearer, and the bearer never appears on the command line, in a process listing or in a log line
    **And** an unknown ID is refused with an error that names the endpoint and not the token
    **And** `--token-id` together with `PLOTROOM_TOKEN` is still refused, because it names two credentials
    **And** `PLOTROOM_TOKEN` with `--url` works as today
    **And** a loopback URL, such as a port-forward, stays local as today and needs no opt-in.
-
-   This criterion's Given and its refusal text wait on the second open question below: where the client stores the bearer.
+   **And** only flags on the command line count: an endpoint from `PLOTROOM_URL` or an ID from `PLOTROOM_TOKEN_ID` is refused with the other one, as today
+   **And** an ID that the file holds with two different bearers is refused.
 7. **Directory-bound tokens give a clear answer**
-   **Given** a token bound to a directory, used through a hosted endpoint with the opt-in on
+   **Given** a token bound to a directory by its real path on the client, used through a hosted endpoint with the opt-in on
    **When** the client calls a tool from inside the binding, and again from outside it
-   **Then** the result follows the architect's answer to the first open question below: either the call from inside works and the call from outside is refused, or every call is refused with an error that names the cause (the server cannot check this binding) and not the token.
-
-   Before the build starts, this criterion is narrowed to the one outcome the architect chooses. The second outcome's error is new: today's refusal names the binding, not the cause.
+   **Then** the call from inside works, and the call from outside is refused with an error that names the binding and not the token
+   **And** the server's check is unchanged: where the same path exists on the server, the server's own symlinks count, and the docs say so.
 8. **Docs**
    **Given** `docs/running.md`
    **When** an operator reads the hosted-daemon section
-   **Then** it shows how to turn the opt-in on for one endpoint and how to store a bearer for `--token-id`
+   **Then** it shows how to turn the opt-in on for one endpoint which tokens `--token-id` can find, and to use `PLOTROOM_TOKEN` for any other
    **And** it lists exactly what the opt-in discloses to the server: local paths (the session's directory and its worktree), the checkout state, and branch names (the current branch and the default branch)
    **And** it says that the opt-in is off by default, works only over HTTPS, and is not access control
    **And** the paragraph on older clients and remote daemons is updated to match.
@@ -122,8 +123,10 @@ A live check on kind, with the Helm chart serving the daemon behind an HTTPS end
 - Decision: 2026-12-11, filed as a standalone backlog story on mgd43b's go-ahead: "Yes, ticket it". Requested by a trial on a private consumer repository whose daemon is moving to a self-hosted Kubernetes cluster.
 - Decision: 2026-12-11, placed in the backlog, not under an epic. The work is the client side of R24, a daemon that runs locally and hosted, and of the initiative's Done when line that the same MCP clients work against both. R24's epics (#1 Server and ledger, #11 Helm chart) are closed, and the story extends #349 and #375, both standalone backlog stories. The open epics, #4 Merge controller and #9 Clerk migration, do not own the proxy or tokens. The webhooks work (R29, AD-19) got a new requirement and decision because it added a new inbound surface. This story adds none.
 - Scope change: no Requirements line or architecture decision changes. The story changes a documented limit that #349 and #375 delivered, "the proxy reports its directory only to a local daemon … never to a remote endpoint", into a default with an opt-in. If the answer to the first open question changes how the server checks a binding, the architect decides whether AD-8 needs a line.
-- Open question (architect): how a directory-bound token is checked through a hosted daemon. Today the server resolves the reported directory's symlinks on its own filesystem, which a hosted server does not share with the client. Options include comparing the reported path as reported, without resolving it, or refusing bound tokens through a remote endpoint with a clear reason. Criterion 7 holds either way.
-- Open question (architect): where the client finds the bearer for `--token-id` with a remote URL. The local token file is keyed by a local daemon's data directory, which a URL connection does not have. One option keys stored bearers by endpoint URL, with a command that saves one without putting it on the command line.
-- Open question (architect): whether the opt-in is a `connect` flag beside `--url`, a client configuration entry keyed by URL, or both. Criterion 2 holds either way.
-- Risk: high, because a wrong build sends local paths and branch names to a server the operator did not choose. One check beyond the criteria: an adversarial review of the opt-in and header path, covering URL normalization (case, default port, trailing slash, redirects) and the server's logs, so that a reported path is never written to a log line the operator did not expect.
+- Scope: 2026-12-11, on mgd43b's word, what one private consumer repository needs and no more. A wider form waits for a second consumer.
+- Decision: 2026-12-11, go-ahead to build. mgd43b, on why the hosted endpoint comes before the trial: "to make it easier to trial", "to give it a fair shot".
+- Ruling (coordinator, 2026-12-11; first open question): a bound token works through a trusted hosted endpoint, with no server change. The proxy reports a symlink-free working directory, and the server's resolving is lexical for a path it does not have. The docs tell the operator to bind the path `pwd -P` prints on the client.
+- Ruling (second): `--token-id` with `--url` looks the ID up across the client's token file. There is no store keyed by endpoint and no save command, so it finds only a token `plotroom token issue` saved on that machine. Both flags must be on the command line.
+- Ruling (third): a flag on `connect`, `watch` and `gate`, with no environment variable and no configuration entry. `--url` on the same command line names the endpoint, so there is no second URL to normalize and compare.
+- Risk: high, because a wrong build sends local paths and branch names to a server the operator did not choose. One check beyond the criteria: an adversarial review of the opt-in and header path, covering how the trusted URL is chosen (an inherited `PLOTROOM_URL`, an empty `--url`, redirects) and the server's logs, so that a reported path is never written to a log line the operator did not expect.
 - Severity: P2. The trial has a working port-forward, but its move to the hosted daemon waits on this.

@@ -89,12 +89,15 @@ async def test_gate_prints_the_verdict_for_the_head_and_enforces_roles(
         absent = await gate(config, orchestrator.token_id)
         assert absent.returncode == EXIT_FAILURE, absent.stderr
         assert absent.stdout == ""
+        empty = await gate(config, orchestrator.token_id, "--url", "")  # an unset shell variable
+        assert empty.returncode == EXIT_FAILURE, empty.stderr
+        assert empty.stdout == ""
         assert read_port(settings.data_dir) is None
     finally:
         await asyncio.to_thread(stop_owner, settings.data_dir)
 
     daemon = Daemon(settings, clock=FixedClock())
-    serving, _ = await start_daemon(daemon)
+    serving, port = await start_daemon(daemon)
     try:
         expected = await daemon.ledgers["demo"].merge_gate(
             "orchestrator", 7, expected_head_sha=HEAD
@@ -113,7 +116,8 @@ async def test_gate_prints_the_verdict_for_the_head_and_enforces_roles(
         assert json.loads(refused.stdout)["error"]["code"] == "forbidden"
         usage = await gate(config, orchestrator.token_id, "--head")
         assert usage.returncode == 2
-        both = await gate(config, orchestrator.token_id, "--url", "http://127.0.0.1:9/mcp")
-        assert both.returncode == 2  # --token-id and --url exclude each other
+        by_url = await gate(config, orchestrator.token_id, "--url", f"http://127.0.0.1:{port}/mcp")
+        assert by_url.returncode == EXIT_REFUSE, by_url.stderr
+        assert orchestrator.bearer not in by_url.stderr
     finally:
         await stop_daemon(daemon, serving)
