@@ -1,6 +1,7 @@
 """The chart keeps one bad project from taking the others down, and renders only lists the server accepts."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,7 +14,8 @@ import yaml
 from plotroom.adapters.mcp import build_app
 from plotroom.app.config import ConfigError, load_config
 from plotroom.core.ledger import Ledger
-from test_helm_project_secrets import pod, render, resources
+from plotroom.core.roles import role_family
+from test_helm_project_secrets import config, pod, render, resources
 
 HELM = shutil.which("helm")
 CHART = Path(__file__).resolve().parents[1] / "deploy" / "helm"
@@ -78,3 +80,104 @@ def test_the_chart_never_renders_a_project_list_the_server_refuses(
         load_config(rendered, {})
     except ConfigError as exc:
         pytest.fail(f"helm rendered projects={projects!r}, which the server refuses: {exc}")
+
+
+def _bridge(**workers: str) -> dict[str, Any]:
+    return {"projects": {"alpha": {"board": "fixture", "workers": workers}}}
+
+
+@pytest.mark.parametrize(
+    ("values", "workers"),
+    [
+        ({"sharedWorkers": {"beta": ["agent"]}}, {"beta": {"agent": {"shared": True}}}),
+        (
+            # Bridged, shared, and both: one table each, since TOML refuses a second one.
+            {
+                "bridge": _bridge(relay="peer-1", both="peer-2"),
+                "sharedWorkers": {"alpha": ["only", "both"], "beta": ["agent", "a_2-b"]},
+            },
+            {
+                "alpha": {
+                    "relay": {"switchboard_address": "peer-1"},
+                    "both": {"switchboard_address": "peer-2", "shared": True},
+                    "only": {"shared": True},
+                },
+                "beta": {"agent": {"shared": True}, "a_2-b": {"shared": True}},
+            },
+        ),
+        ({"bridge": {"projects": {"alpha": {"board": "fixture"}}}}, {}),
+        ({"sharedWorkers": {"alpha": []}}, {}),
+        ({"sharedWorkers": None}, {}),
+    ],
+    ids=["no-bridge", "bridge", "no-workers", "empty", "null"],
+)
+def test_the_chart_declares_shared_workers_the_daemon_loads(
+    tmp_path: Path, values: dict[str, Any], workers: dict[str, Any]
+) -> None:
+    rendered = resources(render(tmp_path, {"projects": ["alpha", "beta"], **values}))["ConfigMap"]
+    projects = config(rendered)["projects"]
+    assert {name: held["workers"] for name, held in projects.items() if "workers" in held} == (
+        workers
+    )
+    file = tmp_path / "plotroom.toml"
+    file.write_text(rendered["data"]["plotroom.toml"], encoding="utf-8")
+    loaded = load_config(file, {})
+    for project in ("alpha", "beta"):
+        held = workers.get(project, {})
+        assert loaded.workers[project] == set(held)
+        assert loaded.shared_workers[project] == {
+            name for name, settings in held.items() if settings.get("shared")
+        }
+
+
+def test_bridge_workers_render_as_they_did_before_shared_workers(tmp_path: Path) -> None:
+    """The text itself: a change in it restarts the server pod on the next upgrade."""
+    values = {"projects": ["alpha", "beta"], "bridge": _bridge(two="peer-2", one="peer-1")}
+    text = resources(render(tmp_path, values))["ConfigMap"]["data"]["plotroom.toml"]
+    assert text[text.index("[projects") :] == (
+        '[projects."alpha"]\n'
+        '[projects."alpha".switchboard]\n'
+        'board = "fixture"\n'
+        "via_bridge = true\n"
+        '[projects."alpha".workers."one"]\n'
+        'switchboard_address = "peer-1"\n'
+        '[projects."alpha".workers."two"]\n'
+        'switchboard_address = "peer-2"\n'
+        '[projects."beta"]\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("shared", "message"),
+    [
+        ({"gamma": ["agent"]}, 'sharedWorkers project "gamma" must also appear in projects'),
+        ({"alpha": ["Agent"]}, "/sharedWorkers/alpha/0.*does not match pattern"),
+        ({"alpha": ["agent-"]}, "/sharedWorkers/alpha/0.*does not match pattern"),
+        ({"alpha": ["worker:agent"]}, "/sharedWorkers/alpha/0.*does not match pattern"),
+        ({"alpha": [""]}, "/sharedWorkers/alpha/0.*does not match pattern"),
+        ({"alpha": ["agent", "agent"]}, "/sharedWorkers/alpha.*equal"),
+        ({"alpha": [7]}, "/sharedWorkers/alpha/0.*got number, want string"),
+        ({"alpha": "agent"}, "/sharedWorkers/alpha.*got string, want array"),
+        ({"alpha": {"agent": True}}, "/sharedWorkers/alpha.*got object, want array"),
+        (["agent"], "/sharedWorkers.*got array, want object"),
+    ],
+)
+def test_a_shared_worker_the_daemon_would_refuse_fails_render(
+    tmp_path: Path, shared: Any, message: str
+) -> None:
+    result = render(tmp_path, {"projects": ["alpha"], "sharedWorkers": shared})
+    assert result.returncode != 0
+    assert re.search(message, result.stderr), result.stderr
+
+
+def test_the_chart_accepts_the_worker_names_the_daemon_does() -> None:
+    schema = json.loads((CHART / "values.schema.json").read_text(encoding="utf-8"))
+    names = schema["properties"]["sharedWorkers"]["additionalProperties"]["items"]["pattern"]
+    for name in ("a", "7", "a-b", "a_b", "a--b", "a" * 80, "-a", "a-", "_a", "a_", "A", "a.b", ""):
+        try:
+            role_family(f"worker:{name}")
+        except ValueError:
+            accepted = False
+        else:
+            accepted = True
+        assert (re.search(names, name) is not None) is accepted, name

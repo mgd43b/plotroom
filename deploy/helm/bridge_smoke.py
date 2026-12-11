@@ -22,6 +22,15 @@ from deploy.helm.smoke import consume_token_job, run
 
 PROJECT = "bridge-fixture"
 FIXTURE_HOST = "plotroom-fixture.example.test:8765"
+# What the server makes of its mounted config, not only what the chart rendered.
+SHARED_WORKERS = """
+import json
+from pathlib import Path
+from plotroom.app.config import load_config
+
+shared = load_config(Path("/etc/plotroom/plotroom.toml"), {}).shared_workers
+print(json.dumps({project: sorted(names) for project, names in shared.items()}))
+"""
 
 
 @contextmanager
@@ -102,6 +111,7 @@ def main() -> None:
                     "projects": [PROJECT],
                     "allowedHosts": [FIXTURE_HOST],
                     "bridge": {"projects": {PROJECT: project_settings}},
+                    "sharedWorkers": {PROJECT: ["agent", "fixture"]},
                     "tokenJob": {"enabled": True, "project": PROJECT, "role": "bridge"},
                 }
             )
@@ -133,7 +143,10 @@ def main() -> None:
         assert config["projects"] == {
             PROJECT: {
                 "switchboard": {"board": board, "via_bridge": True},
-                "workers": {"fixture": {"switchboard_address": "fixture-peer"}},
+                "workers": {
+                    "agent": {"shared": True},
+                    "fixture": {"switchboard_address": "fixture-peer", "shared": True},
+                },
             }
         }
         assert config["allowed_hosts"] == [
@@ -142,6 +155,8 @@ def main() -> None:
             f"{release}:8765",
             FIXTURE_HOST,
         ]
+        in_server = [*kube, "exec", deployment, "--container", "plotroom", "--", "python", "-c"]
+        assert json.loads(run([*in_server, SHARED_WORKERS])) == {PROJECT: ["agent", "fixture"]}
         run([*kube, "wait", "--for=condition=complete", job, "--timeout=90s"])
         bridge_token = consume_token_job(kube, deployment, job)
         operator = json.loads(
@@ -188,7 +203,8 @@ def main() -> None:
             asyncio.run(check_hosts(base, operator))
             verify_bridge(root, board, base + "/mcp", operator, bridge_token, database)
     print(
-        "Helm bridge smoke passed: rendered opt-in, exact Host scope, bridge Job, and outside-kind round trip."
+        "Helm bridge smoke passed: rendered opt-in, shared workers, exact Host scope, bridge Job, "
+        "and outside-kind round trip."
     )
 
 

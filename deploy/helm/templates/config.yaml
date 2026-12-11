@@ -1,8 +1,14 @@
 {{- $bridgeProjects := ((.Values.bridge | default dict).projects | default dict) -}}
 {{- $projectSecrets := .Values.projectSecrets | default dict -}}
+{{- $sharedWorkers := .Values.sharedWorkers | default dict -}}
 {{- range $project, $_ := $projectSecrets -}}
   {{- if not (has $project $.Values.projects) -}}
     {{- fail (printf "projectSecrets project %q must also appear in projects" $project) -}}
+  {{- end -}}
+{{- end -}}
+{{- range $project, $_ := $sharedWorkers -}}
+  {{- if not (has $project $.Values.projects) -}}
+    {{- fail (printf "sharedWorkers project %q must also appear in projects" $project) -}}
   {{- end -}}
 {{- end -}}
 {{- $hosts := list "127.0.0.1:*" "localhost:*" (printf "%s:8765" .Release.Name) -}}
@@ -73,9 +79,17 @@ data:
     [projects.{{ $project | quote }}.switchboard]
     board = {{ required "each bridge project needs an explicit board" .board | quote }}
     via_bridge = true
-    {{- range $worker, $address := .workers }}
+    {{- end }}
+    {{- /* One table per worker: TOML refuses a second one for a worker both bridged and shared. */}}
+    {{- $addresses := (index $bridgeProjects $project | default dict).workers | default dict }}
+    {{- $shared := index $sharedWorkers $project | default list }}
+    {{- range $worker := concat (keys $addresses) $shared | uniq | sortAlpha }}
     [projects.{{ $project | quote }}.workers.{{ $worker | quote }}]
-    switchboard_address = {{ required "bridge workers need an explicit Switchboard address" $address | quote }}
+    {{- if hasKey $addresses $worker }}
+    switchboard_address = {{ required "bridge workers need an explicit Switchboard address" (index $addresses $worker) | quote }}
+    {{- end }}
+    {{- if has $worker $shared }}
+    shared = true
     {{- end }}
     {{- end }}
     {{- end }}

@@ -20,6 +20,9 @@ webhookIngress:
   annotations: {}
 bridge:
   projects: {}
+# Workers whose one token many lane sessions use, as lists of worker names keyed by declared
+# project: sharedWorkers: {myapp: [agent]}. A bridge worker may be shared too.
+sharedWorkers: {}
 storage:
   size: 1Gi
   className: ""
