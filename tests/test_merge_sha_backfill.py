@@ -273,7 +273,10 @@ async def test_explicit_rest_fallback_uses_provider_oid(
         calls.append(request.method)
         if request.method == "POST":
             return graph(graph_record(pr, None))
-        return httpx.Response(200, json=rest(pr, oid))
+        body = rest(pr, oid)
+        if request.headers["X-GitHub-Api-Version"] != "2022-11-28":
+            del body["merge_commit_sha"]  # as GitHub answers 2026-03-10 (#470)
+        return httpx.Response(200, json=body)
 
     async with (
         running(tmp_path, clock) as (ledger, _),

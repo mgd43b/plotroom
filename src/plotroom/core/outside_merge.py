@@ -15,7 +15,14 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from plotroom.core.events import FieldSpec, NewEvent, format_time
-from plotroom.core.github import FetchCursor
+from plotroom.core.github import (
+    JUNIT_RELEASED,
+    JUNIT_WAIT,
+    JUNIT_WAIT_ENDED,
+    PULL_DETAIL_ATTEMPT_PREFIX,
+    REVIEW_WAIT,
+    FetchCursor,
+)
 from plotroom.core.github_projection import (
     CHECKS,
     COMMIT_STATUSES,
@@ -256,6 +263,20 @@ async def queue_merge_review(
     held = _entries(cursor)
     held[key] = {**context, "since": format_time(uow.now())}
     await _save(uow, repository, cursor, held)
+    # The PR's detail read may have stamped it before its merge commit was known, which the REST
+    # pull request payload no longer carries (#470), so nothing would read the evidence the review
+    # waits for. Reopen it: the next read, woken or scheduled, reads its head's checks and
+    # statuses and keeps the mark withheld until the merge is judged. Only a stamp is replaced:
+    # every other mark is read again already.
+    scope = f"{PULL_DETAIL_ATTEMPT_PREFIX}{context['number']}"
+    detail = await uow.fetch_cursor(repository, scope)
+    if (
+        detail is not None
+        and detail.watermark  # an unfinished read is read again anyway
+        and not detail.watermark.startswith(JUNIT_WAIT)
+        and detail.watermark not in (REVIEW_WAIT, JUNIT_RELEASED, JUNIT_WAIT_ENDED)
+    ):
+        await uow.save_fetch_cursor(repository, scope, replace(detail, watermark=REVIEW_WAIT))
 
 
 async def review_pending_merges(uow: UnitOfWork, repository: str, policy: GatePolicy) -> None:

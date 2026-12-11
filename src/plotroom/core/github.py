@@ -221,15 +221,7 @@ async def apply_merge_sha_backfill(
     else:
         generation = prior.generation + 1 if prior else 1
     current = await uow.pull_request(target.repository, target.number)
-    merged = current
-    if (
-        record is not None
-        and current is not None
-        and current.complete
-        and current.state == "merged"
-        and current.head_sha == target.head_sha
-    ):
-        merged = _with_merge_record(current, record)
+    merged = _recorded_merge(current, target, record)
     ended = (
         exhaust
         and not (merged is not None and merge_record_complete(merged))
@@ -247,6 +239,35 @@ async def apply_merge_sha_backfill(
     if merged is not None and merged != current:
         await uow.save_pull_request(merged, merge_sha_only=True)
     return ended
+
+
+async def apply_woken_merge_record(
+    uow: UnitOfWork, target: PullRequest, record: MergeRecord
+) -> None:
+    """Add a merge record read by a webhook-woken read, outside the backfill's retries.
+
+    No attempt is counted and no end state is written: the scheduled backfill keeps its own count,
+    and whatever this read leaves missing it still reads.
+    """
+    current = await uow.pull_request(target.repository, target.number)
+    merged = _recorded_merge(current, target, record)
+    if merged is not None and merged != current:
+        await uow.save_pull_request(merged, merge_sha_only=True)
+
+
+def _recorded_merge(
+    current: PullRequest | None, target: PullRequest, record: MergeRecord | None
+) -> PullRequest | None:
+    """``current`` with what ``record`` found, while the row is still the merge that was read."""
+    if (
+        record is not None
+        and current is not None
+        and current.complete
+        and current.state == "merged"
+        and current.head_sha == target.head_sha
+    ):
+        return _with_merge_record(current, record)
+    return current
 
 
 def _with_merge_record(current: PullRequest, record: MergeRecord) -> PullRequest:
