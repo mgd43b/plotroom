@@ -29,6 +29,7 @@ from plotroom.core.branch_updates import (
 )
 from plotroom.core.catalog import build_catalog
 from plotroom.core.events import NewEvent, format_time
+from plotroom.core.github import MERGE_SHA_ATTEMPT_PREFIX
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_gate import GatePolicy
 from plotroom.core.outside_merge import PENDING_REVIEWS, review_merge
@@ -42,6 +43,7 @@ from test_merge_gate_rule2 import PULL as OPEN_PULL
 from test_outside_merge import (
     AFTER,
     HEAD,
+    MERGE_SHA,
     MERGED,
     PULL,
     REPO,
@@ -469,5 +471,159 @@ async def test_a_merge_webhook_read_judges_the_merge_without_waiting_for_the_pol
             f"statuses read: {f'/commits/{FIRST}/statuses' in provider.seen}; "
             f"still pending: {pending and pending.watermark}"
         )
+    finally:
+        await _close(store, ledger)
+
+
+class _Versioned(_Recording):
+    """GitHub as it answers Plotroom's pinned REST version 2026-03-10: no ``merge_commit_sha`` in
+    any pull request payload; only the GraphQL merge record (or 2022-11-28) carries the commit."""
+
+    def __init__(self, conclusion: str, *, record: bool) -> None:
+        super().__init__(conclusion)
+        self.record = record
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/graphql" and b"PullMergeSha" in request.content:
+            self.seen.append("/graphql PullMergeSha")
+            if not self.record:
+                return httpx.Response(503)
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "repository": {
+                            "nameWithOwner": FIXTURE_REPO,
+                            "pullRequest": {
+                                "repository": {"nameWithOwner": FIXTURE_REPO},
+                                "number": 4,
+                                "merged": True,
+                                "state": "MERGED",
+                                "mergedAt": LATER,
+                                "headRefOid": FIRST,
+                                "mergeCommit": {"oid": MERGE_SHA},
+                                "mergedBy": {"login": "fixture-merger"},
+                                "autoMergeTimeline": {"nodes": []},
+                            },
+                        }
+                    }
+                },
+            )
+        response = super().handle(request)
+        path = request.url.path.removeprefix(f"/repos/{FIXTURE_REPO}")
+        version = request.headers["X-GitHub-Api-Version"]
+        if path in ("/pulls", "/pulls/4") and version == "2026-03-10":
+            body: Any = response.json()
+            for pull in body if path == "/pulls" else [body]:
+                pull.pop("merge_commit_sha", None)
+            return httpx.Response(response.status_code, json=body)
+        return response
+
+
+@pytest.mark.parametrize(
+    ("conclusion", "outcome"), [("success", "passed"), ("failure", "checks_failed")]
+)
+async def test_a_merge_webhook_judges_the_merge_when_rest_sends_no_merge_commit(
+    tmp_path: Path, conclusion: str, outcome: str
+) -> None:
+    """Live on 0.8.0 (#470): the woken read of a just-merged PR left it waiting for its merge
+    commit, which REST 2026-03-10 no longer sends, so the audit waited for the scheduled pass."""
+    provider = _Versioned(conclusion, record=True)
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
+    store, ledger = await _ledger(tmp_path, clock, GatePolicy())
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)) as client:
+            pulls = GitHubPoller(
+                ledger, clock, FIXTURE_REPO, credential, PullRequestFetcher(API, FIXTURE_REPO), 1
+            )
+            details = GitHubDetailPoller(
+                ledger, clock, GitHubReadClient(API, FIXTURE_REPO), credential
+            )
+            await pulls.poll(client)
+            await details.poll(client)
+            provider.merged = True
+            clock.advance(60)
+            provider.seen.clear()
+            assert await details.forced_poll(client, {WakeTarget(WAKE_PULL, "4")})
+        row = await ledger.pull_request(FIXTURE_REPO, 4)
+        assert row is not None
+        assert (row.merge_commit_sha, row.merged_by) == (MERGE_SHA, "fixture-merger")
+        assert f"/commits/{FIRST}/statuses" in provider.seen
+        assert await reviews(ledger) == [outcome]
+        # The woken read is outside the scheduled backfill's retries.
+        assert await ledger.fetch_cursor(FIXTURE_REPO, f"{MERGE_SHA_ATTEMPT_PREFIX}4") is None
+    finally:
+        await _close(store, ledger)
+
+
+async def test_a_failed_woken_merge_record_read_spends_no_backfill_attempt(
+    tmp_path: Path,
+) -> None:
+    """A woken read that cannot read the merge record leaves the merge to the scheduled pass."""
+    provider = _Versioned("success", record=False)
+    clock = FixedClock(datetime.fromisoformat(NOW))
+    credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
+    store, ledger = await _ledger(tmp_path, clock, GatePolicy())
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)) as client:
+            pulls = GitHubPoller(
+                ledger, clock, FIXTURE_REPO, credential, PullRequestFetcher(API, FIXTURE_REPO), 1
+            )
+            details = GitHubDetailPoller(
+                ledger, clock, GitHubReadClient(API, FIXTURE_REPO), credential
+            )
+            await pulls.poll(client)
+            await details.poll(client)
+            provider.merged = True
+            clock.advance(60)
+            assert await details.forced_poll(client, {WakeTarget(WAKE_PULL, "4")})
+            assert "/graphql PullMergeSha" in provider.seen
+            row = await ledger.pull_request(FIXTURE_REPO, 4)
+            assert row is not None
+            assert row.merge_commit_sha is None
+            assert await reviews(ledger) == []
+            assert await ledger.fetch_cursor(FIXTURE_REPO, f"{MERGE_SHA_ATTEMPT_PREFIX}4") is None
+            # The scheduled pass still reads it, and judges the merge once it can.
+            provider.record = True
+            clock.advance(60)
+            await pulls.poll(client)
+            await details.poll(client)  # reads the merge record, which queues the review
+            await details.poll(client)  # reads the head's statuses, which judges it
+        assert await reviews(ledger) == ["passed"]
+    finally:
+        await _close(store, ledger)
+
+
+async def test_the_scheduled_pass_judges_a_merge_whose_commit_only_the_merge_record_has(
+    tmp_path: Path,
+) -> None:
+    """With no webhook: the pass that sees the merge stamps its detail read before the merge
+    record supplies its commit, and the review that commit queues still gets its statuses read,
+    rather than ending ``unreadable`` an hour later."""
+    provider = _Versioned("failure", record=True)
+    clock = FixedClock(datetime.fromisoformat(LATER) + timedelta(minutes=5))
+    credential = LocalGitHubCredential("TOKEN", {"TOKEN": "fixture"}, None)
+    store, ledger = await _ledger(tmp_path, clock, GatePolicy())
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider.handle)) as client:
+            pulls = GitHubPoller(
+                ledger, clock, FIXTURE_REPO, credential, PullRequestFetcher(API, FIXTURE_REPO), 1
+            )
+            details = GitHubDetailPoller(
+                ledger, clock, GitHubReadClient(API, FIXTURE_REPO), credential
+            )
+            await pulls.poll(client)
+            await details.poll(client)
+            provider.merged = True
+            clock.advance(60)
+            await pulls.poll(client)
+            await details.poll(client)
+            assert await reviews(ledger) == []  # queued by the merge record, at the pass's end
+            clock.advance(60)
+            await pulls.poll(client)
+            await details.poll(client)
+        assert f"/commits/{FIRST}/statuses" in provider.seen
+        assert await reviews(ledger) == ["checks_failed"]
     finally:
         await _close(store, ledger)

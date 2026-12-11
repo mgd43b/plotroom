@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from plotroom._secret_file import read_secret_file
 from plotroom.adapters.github import (
+    API_VERSION,
     GITHUB_API,
     GitHubRateLimited,
     GitHubUnavailable,
@@ -156,7 +157,7 @@ class GitHubAppCredential:
             "Authorization": f"Bearer {jwt}",
             "Accept": "application/vnd.github+json",
             "Accept-Encoding": "identity",
-            "X-GitHub-Api-Version": "2026-03-10",
+            "X-GitHub-Api-Version": API_VERSION,
         }
         try:
             async with httpx.AsyncClient(

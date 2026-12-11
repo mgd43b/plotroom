@@ -9,6 +9,8 @@ from typing import Any, cast
 import httpx
 
 from plotroom.adapters.github import (
+    API_VERSION,
+    MERGE_COMMIT_API_VERSION,
     GitHubHTTPError,
     GitHubRateLimited,
     GitHubRefused,
@@ -171,11 +173,12 @@ class GitHubReadClient:
         query: Row | None = None,
         etag: str | None = None,
         artifact_redirect: bool = False,
+        api_version: str = API_VERSION,
     ) -> tuple[Any, httpx.Response]:
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2026-03-10",
+            "X-GitHub-Api-Version": api_version,
         }
         if etag is not None:
             headers["If-None-Match"] = etag
@@ -230,8 +233,12 @@ class GitHubReadClient:
         token: str,
         path: str,
         params: Mapping[str, Any] | None = None,
+        *,
+        api_version: str = API_VERSION,
     ) -> Row | list[Any]:
-        value, _ = await self._read(client, token, self.endpoint + path, params=params)
+        value, _ = await self._read(
+            client, token, self.endpoint + path, params=params, api_version=api_version
+        )
         if isinstance(value, list):
             return cast("list[Any]", value)
         return obj(value)
@@ -494,7 +501,12 @@ class GitHubReadClient:
             oid = _merge_oid(string(obj(commit)["oid"]))
             return MergeRecord(oid, merged_at, merged_by, armed, armed_by, armed_at)
 
-        detail = obj(await self.get(client, token, f"/pulls/{pull.number}"))
+        # Version 2026-03-10 removed ``merge_commit_sha`` from every pull request payload.
+        detail = obj(
+            await self.get(
+                client, token, f"/pulls/{pull.number}", api_version=MERGE_COMMIT_API_VERSION
+            )
+        )
         if (
             number(detail["number"]) != pull.number
             or detail["merged"] is not True

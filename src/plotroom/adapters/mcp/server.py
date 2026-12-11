@@ -533,9 +533,11 @@ def build_app(
         Pages start at the log's first line or at `offset`. With at="failure" the page starts at
         the failing step's first error line, and at="step" at the failing step. Every page also
         gives step_offset and failure_offset when the log shows them, to page from there.
-        A long log is kept from its end and from its first failure; a line such as
-        "##[plotroom]lines 9-118 of the job log are not kept" marks what is missing, in the full
-        log's line numbers, and every offset counts the lines that were kept.
+        A long log is kept from its end and from its first failure; where lines were left out
+        between kept parts, a line such as "##[plotroom]lines 9-118 of the job log are not kept"
+        says so, in the full log's line numbers. A log kept from its end alone has no such line:
+        only truncated and bytes show that its head is gone. Every offset counts the lines that
+        were kept.
         """
         try:
             caller = board_access(ctx)

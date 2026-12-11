@@ -37,12 +37,18 @@ accepts. Once it finishes, the open pull requests' rows are fresh; the checks an
 of up to 17 of them are then refreshed on each details pass, oldest first. Later polls read only
 recent changes, with a full pass again every 60th poll.
 
-Merge records (the merge commit and who merged) for pull requests merged before the daemon saw
-them arrive in the background, after each poll: up to 10 reads per poll, within an eighth of the
+Merge records (the merge commit and who merged) arrive in the background, after each poll: up to 10 reads per poll, within an eighth of the
 gate's freshness window (twice `poll_seconds`). Pull requests missing a merge commit go first,
 then ones not yet tried, newest first, then retries. At the default 60-second poll that is at
 most 600 reads an hour, and a history of 760 merged pull requests finishes in about 76 polls
 when every read succeeds. A pull request that cannot be read after 5 attempts is skipped until it changes.
+These reads are where every merge commit comes from: GitHub's REST API version 2026-03-10, which
+the poller asks for, leaves `merge_commit_sha` out of every pull request. Like other reads nothing
+needs at once, they wait while the rate budget is under twice the
+[rate floor](running.md#keep-githubs-rate-limit-for-your-other-tools). A merge waits to be judged
+until its record arrives; then the next pass reads its head's checks and commit statuses again and
+judges it. A `pull_request` delivery for a merge with no commit yet reads the record at once,
+outside these attempts.
 
 When GitHub refuses a read for the credential (HTTP 401 or 403 that is not a rate limit, such as
 check runs a fine-grained token cannot read), the daemon logs the resource, endpoint and status
@@ -146,7 +152,7 @@ on one App installation can share its webhook and secret.
 
 | Event | What the poller reads |
 | --- | --- |
-| `pull_request` | That pull request by number, then its checks and detail reads (the list cursor stays) |
+| `pull_request` | That pull request by number, then its checks and detail reads (the list cursor stays); for a merge, its merge record too, so a merge outside the gate is judged at once |
 | `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | That pull request's review threads |
 | `check_run`, `check_suite`, `status` | The head's checks, with its commit statuses where the gate reads them |
 | `workflow_run` | The default branch's runs and CI when the run is on it, and the head's checks |
