@@ -46,6 +46,7 @@ from plotroom.core.lanes import Lane, with_projected_pr
 from plotroom.core.log_retention import KeptLog
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_lane import owning_lane
+from plotroom.core.outside_merge import PENDING_REVIEWS, pending_since, terminal_targets
 from plotroom.core.pulls import PullListing
 
 PULL = text(
@@ -330,7 +331,7 @@ SAVE_RESOURCE = text("""
       generation = excluded.generation, as_of = excluded.as_of
 """)
 _DETAIL_TARGETS = """
-    SELECT pr.* FROM github_pull_requests AS pr
+    SELECT pr.*, cursor.as_of AS attempted FROM github_pull_requests AS pr
     LEFT JOIN github_fetch_cursors AS cursor
       ON cursor.repository = pr.repository AND cursor.resource = :prefix || pr.number
     WHERE pr.repository = :repository AND pr.complete
@@ -341,12 +342,23 @@ _DETAIL_ORDER = f"""
     LIMIT :limit
 """
 ACTIVE_DETAIL_TARGETS = text(_DETAIL_TARGETS + "AND pr.state = 'open'" + _DETAIL_ORDER)
+_WAITS = "pr.number IN (SELECT value FROM json_each(:waiting))"
+# The merges that wait to be judged (``:waiting``), whatever their marks: see ``terminal_targets``.
+WAITING_DETAIL_TARGETS = text(
+    _DETAIL_TARGETS
+    + f"""
+    AND pr.state IN ('closed', 'merged')
+    AND {_WAITS}
+    ORDER BY {_DETAIL_ORDER_BY}
+    """
+)
 # A PR held only for an open JUnit read has its own selection (HELD_JUNIT_TARGETS): it takes no
 # terminal slot, which new merges and closes want.
 TERMINAL_DETAIL_TARGETS = text(
     _DETAIL_TARGETS
     + f"""
     AND pr.state IN ('closed', 'merged')
+    AND NOT {_WAITS}
     AND (cursor.watermark IS NULL
          OR (cursor.watermark != (pr.updated_at || ':' || pr.version)
              AND cursor.watermark NOT LIKE '{JUNIT_WAIT}%'))
@@ -562,10 +574,20 @@ async def github_pull_targets(
     active = await connection.execute(
         ACTIVE_DETAIL_TARGETS, {**keys, "limit": ACTIVE_PULL_DETAIL_BUDGET}
     )
-    terminal = await connection.execute(
+    since = pending_since(await fetch_cursor(connection, repository, PENDING_REVIEWS))
+    keys["waiting"] = json.dumps(sorted(since))
+    waiting = await connection.execute(WAITING_DETAIL_TARGETS, keys)
+    others = await connection.execute(
         TERMINAL_DETAIL_TARGETS, {**keys, "limit": TERMINAL_PULL_DETAIL_BUDGET}
     )
-    return tuple(pull_from_row(row) for rows in (active, terminal) for row in rows)
+    return (
+        *(pull_from_row(row) for row in active),
+        *terminal_targets(
+            [(pull_from_row(row), row.attempted) for row in waiting],
+            since,
+            [pull_from_row(row) for row in others],
+        ),
+    )
 
 
 async def github_held_pull_targets(

@@ -21,6 +21,7 @@ from plotroom.core.github import (
     JUNIT_WAIT_ENDED,
     PULL_DETAIL_ATTEMPT_PREFIX,
     REVIEW_WAIT,
+    TERMINAL_PULL_DETAIL_BUDGET,
     FetchCursor,
 )
 from plotroom.core.github_projection import (
@@ -41,6 +42,8 @@ from plotroom.core.merge_gate import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
     from plotroom.core.github import PullRequest
     from plotroom.core.unit_of_work import UnitOfWork
 
@@ -237,7 +240,34 @@ async def _review(
 
 def pending_numbers(cursor: FetchCursor | None) -> frozenset[int]:
     """The pull requests whose merges wait to be judged."""
-    return frozenset(entry["number"] for entry in _entries(cursor).values())
+    return frozenset(pending_since(cursor))
+
+
+def pending_since(cursor: FetchCursor | None) -> dict[int, str]:
+    """When each pull request whose merge waits to be judged was queued for it."""
+    return {entry["number"]: entry["since"] for entry in _entries(cursor).values()}
+
+
+def terminal_targets(
+    waiting: Iterable[tuple[PullRequest, str | None]],
+    since: Mapping[int, str],
+    others: Iterable[PullRequest],
+) -> tuple[PullRequest, ...]:
+    """The closed and merged pull requests one poll reads in full, at most its terminal budget.
+
+    A merge that waits to be judged has ``REVIEW_DEADLINE`` to be read, so it goes ahead of the
+    others, however many they are. Once a read since it was queued (``waiting`` pairs each merge
+    with its last attempt) has left it waiting, it shares a single slot with the others like it,
+    so merges that stay unreadable leave the rest of the history a slot in every poll that has no
+    new merge to read. Both inputs come least recently attempted first, which gives each its turn.
+    """
+    first: list[PullRequest] = []
+    again: list[PullRequest] = []
+    for pull, attempted in waiting:
+        read = attempted is not None and attempted > since[pull.number]
+        (again if read else first).append(pull)
+    ordered = (*first, *again[:1], *others, *again[1:])
+    return ordered[:TERMINAL_PULL_DETAIL_BUDGET]
 
 
 def _entries(cursor: FetchCursor | None) -> dict[str, dict[str, Any]]:
@@ -267,8 +297,8 @@ async def queue_merge_review(
     # pull request payload no longer carries (#470), so nothing would read the evidence the review
     # waits for. Reopen it: the next read, woken or scheduled, reads its head's checks and
     # statuses and keeps the mark withheld until the merge is judged. Only a stamp is replaced:
-    # an unfinished, released or review mark is read in a terminal slot already, and a JUnit hold
-    # becomes a review mark at the end of its held read, so a pass or two later.
+    # ``terminal_targets`` puts a waiting merge first whatever its mark, and its read turns an
+    # unfinished or released mark, or a JUnit hold, into a review mark.
     scope = f"{PULL_DETAIL_ATTEMPT_PREFIX}{context['number']}"
     detail = await uow.fetch_cursor(repository, scope)
     if (

@@ -37,7 +37,6 @@ from plotroom.core.github import (
     PULL_DETAIL_ATTEMPT_PREFIX,
     PULL_REQUESTS,
     SNAPSHOT_HEALTH,
-    TERMINAL_PULL_DETAIL_BUDGET,
     UNREAD_HEAD_NEXT,
     UNREAD_HEAD_PREFIX,
     UNREAD_JUNIT_HEAD_BUDGET,
@@ -71,6 +70,7 @@ from plotroom.core.merge_flakes import JUNIT_OPEN_STATES
 from plotroom.core.merge_gate import GateSnapshot, load_gate_snapshot
 from plotroom.core.next_items import Item, visible
 from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
+from plotroom.core.outside_merge import PENDING_REVIEWS, pending_since, terminal_targets
 from plotroom.core.pulls import PullListing
 from plotroom.core.roles import WriterRule
 from plotroom.core.triggers import Trigger
@@ -1197,13 +1197,17 @@ class MemoryStore:
         )
 
     async def github_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
+        since = pending_since(self._fetch_cursors.get((repository, PENDING_REVIEWS)))
         active: list[PullRequest] = []
+        waiting: list[PullRequest] = []
         terminal: list[PullRequest] = []
         for row in self._pulls.values():
             if row.repository != repository or not row.complete:
                 continue
             if row.state == "open":
                 active.append(row)
+            elif row.state in {"closed", "merged"} and row.number in since:
+                waiting.append(row)
             elif row.state in {"closed", "merged"} and (
                 (attempt := self._detail_cursor(repository, row)) is None
                 or (
@@ -1223,7 +1227,19 @@ class MemoryStore:
 
         return (
             *sorted(active, key=priority)[:ACTIVE_PULL_DETAIL_BUDGET],
-            *sorted(terminal, key=released)[:TERMINAL_PULL_DETAIL_BUDGET],
+            *terminal_targets(
+                [
+                    (
+                        row,
+                        attempt.as_of
+                        if (attempt := self._detail_cursor(repository, row))
+                        else None,
+                    )
+                    for row in sorted(waiting, key=priority)
+                ],
+                since,
+                sorted(terminal, key=released),
+            ),
         )
 
     async def github_held_pull_targets(self, repository: str) -> tuple[PullRequest, ...]:
