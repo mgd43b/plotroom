@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 (2026-12-11)
+
+## What's Changed
+* feat: report the checkout to a hosted daemon, and use --token-id with --url by @mgd43b in https://github.com/mgd43b/plotroom/pull/486
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.8.1...v0.9.0
+
 ## 0.8.1 (2026-12-11)
 
 ## What's Changed
