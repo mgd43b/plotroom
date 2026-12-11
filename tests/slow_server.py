@@ -21,8 +21,10 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+from starlette.types import ASGIApp
 
 from patience import HANG_GUARD
+from tls import TlsFiles
 
 POLL_TIMEOUT = HANG_GUARD
 
@@ -105,9 +107,19 @@ async def serving_slow(state: SlowState) -> AsyncGenerator[str]:
 
 
 @contextlib.asynccontextmanager
-async def serving_app(app: Starlette, port: int = 0) -> AsyncGenerator[str]:
+async def serving_app(
+    app: ASGIApp, port: int = 0, *, tls: TlsFiles | None = None
+) -> AsyncGenerator[str]:
     """Run an MCP app on loopback, on an ephemeral port by default; yields its MCP URL."""
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None, access_log=False)
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=port,
+        log_config=None,
+        access_log=False,
+        ssl_certfile=None if tls is None else tls.certificate,
+        ssl_keyfile=None if tls is None else tls.key,
+    )
     server = _Server(config)
     task = asyncio.ensure_future(server.serve())
     started = asyncio.ensure_future(server.bound.wait())
@@ -115,7 +127,7 @@ async def serving_app(app: Starlette, port: int = 0) -> AsyncGenerator[str]:
     if task.done():
         task.result()
     try:
-        yield f"http://127.0.0.1:{server.port}/mcp"
+        yield f"{'http' if tls is None else 'https'}://127.0.0.1:{server.port}/mcp"
     finally:
         server.should_exit = True
         await asyncio.wait_for(task, timeout=POLL_TIMEOUT)

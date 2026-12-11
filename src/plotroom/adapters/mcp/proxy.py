@@ -68,7 +68,7 @@ _WORKTREE_TOOL = {
     "name": "session_worktree",
     "description": (
         "Select this session's lane worktree on the machine running the proxy. "
-        "Later calls report its current Git branch to the local Plotroom daemon."
+        "Later calls report its current Git branch to the Plotroom daemon."
     ),
     "inputSchema": {
         "type": "object",
@@ -235,10 +235,13 @@ class StdioProxy:
         directory: str | None = None,
         ancestors: AncestorProcesses = ancestor_processes,
         repository_root: str | None = None,
+        report_checkout: bool = False,
     ) -> None:
         if bearer is not None and not _BEARER.fullmatch(bearer):
             raise EndpointError("invalid bearer token")
-        check_endpoint(url, credentialed=bearer is not None)
+        check_endpoint(url, credentialed=bearer is not None, reports=report_checkout)
+        # The operator trusts this one URL with the checkout. Redirects are never followed.
+        self._report_checkout = report_checkout
         self._target: _Endpoint = url
         self._bearer = bearer
         self._directory = directory  # an override; otherwise read afresh for each request
@@ -246,7 +249,7 @@ class StdioProxy:
         self._repository_root = repository_root
         self._selected_worktree: str | None = None
         self._selected_checkout_slots = asyncio.BoundedSemaphore(_MAX_SELECTED_CHECKOUT_READS)
-        self._shown_url = _display_url(url)
+        self._shown_url = display_url(url)
         self._max_pending = max_pending
         self._tasks: set[asyncio.Task[None]] = set()
         self._orphaned_writes: set[asyncio.Future[None]] = set()
@@ -335,6 +338,7 @@ class StdioProxy:
             transport=self._https_bearer_transport,
             timeout=httpx.Timeout(10.0, read=None),
             trust_env=self._bearer is None,
+            follow_redirects=False,  # only the endpoint the operator named gets the headers
         )
         tasks = self._tasks
         # The selector reports an EOF/error on a pipe's write end when the peer closes it
@@ -479,9 +483,7 @@ class StdioProxy:
             or request_id is None
             or not isinstance(params, dict)
             or cast("dict[str, Any]", params).get("name") != _WORKTREE_TOOL["name"]
-            or self._bearer is None
-            # Config-derived connections use the verified local socket once the daemon is ready.
-            or (self._current_endpoint is None and not _is_local(self._target))
+            or not self._reports_to(self._target)
         ):
             return None
         metadata = cast("dict[str, Any]", params).get("_meta")
@@ -554,7 +556,7 @@ class StdioProxy:
             url = target.url if isinstance(target, LocalEndpoint) else target
             check_endpoint(url, credentialed=self._bearer is not None)
             self._target = target
-            self._shown_url = _display_url(url)
+            self._shown_url = display_url(url)
         self._ready = True
         return starting
 
@@ -575,13 +577,13 @@ class StdioProxy:
             relied_on = await self._ensure_ready()
             headers = envelope_headers(message, self._negotiated)
             target = self._target
-            credentialed_local = self._bearer is not None and _is_local(target)
+            reporting = self._reports_to(target)
             if self._bearer is not None:
                 headers["authorization"] = f"Bearer {self._bearer}"
                 # A bound token needs to know where its caller runs, and a shared one which
-                # checkout. Only a local daemon is told: a remote endpoint does not share this
-                # filesystem and learns nothing about it.
-                if credentialed_local:
+                # checkout. A remote endpoint learns nothing about this filesystem unless the
+                # operator trusts it with ``--report-checkout``.
+                if reporting:
                     directory = (
                         self._directory if self._directory is not None else _working_directory()
                     )
@@ -598,9 +600,7 @@ class StdioProxy:
             async with stream as response:
                 content_type = response.headers.get("content-type", "")
                 advertise_worktree = (
-                    credentialed_local
-                    and response.is_success
-                    and message.get("method") == "tools/list"
+                    reporting and response.is_success and message.get("method") == "tools/list"
                 )
                 if "text/event-stream" in content_type:
                     async for payload in _sse_payloads(response):
@@ -673,6 +673,15 @@ class StdioProxy:
                 await self._emit(
                     _error_response(request_id, "the message cannot be forwarded to plotroom")
                 )
+
+    def _reports_to(self, target: _Endpoint) -> bool:
+        """Whether ``target`` may be told the checkout. This is the only place that decides it."""
+        return self._bearer is not None and (
+            self._report_checkout
+            # Config-derived connections use the verified local socket once the daemon is ready.
+            or self._current_endpoint is not None
+            or _is_local(target)
+        )
 
     async def _checkout_headers(
         self, directory: str | None, worktree: str | None
@@ -812,8 +821,8 @@ class EndpointError(ValueError):
     """The server URL cannot be used safely."""
 
 
-def check_endpoint(url: str, *, credentialed: bool = False) -> None:
-    """Refuse non-HTTP endpoints and require HTTPS for remote credentials."""
+def check_endpoint(url: str, *, credentialed: bool = False, reports: bool = False) -> None:
+    """Refuse non-HTTP endpoints and require HTTPS for remote credentials and checkout reports."""
     try:
         parts = urlsplit(url)
         _ = parts.port
@@ -824,6 +833,8 @@ def check_endpoint(url: str, *, credentialed: bool = False) -> None:
         raise EndpointError("the endpoint must be an http or https URL with a host")
     if credentialed and parts.username is not None:
         raise EndpointError("the endpoint cannot contain user info when a bearer token is supplied")
+    if reports and parts.scheme != "https" and not _is_loopback(host):
+        raise EndpointError("--report-checkout needs an https URL for a non-local host")
     carries_secret = credentialed or bool(parts.username or parts.password or parts.query)
     if parts.scheme == "http" and carries_secret and not _is_loopback(host):
         raise EndpointError(
@@ -885,7 +896,7 @@ def _valid_id(request_id: Any) -> bool:
     )
 
 
-def _display_url(url: str) -> str:
+def display_url(url: str) -> str:
     """The endpoint without userinfo, query or fragment, for logs and error messages."""
     parts = urlsplit(url)
     host = parts.hostname or ""

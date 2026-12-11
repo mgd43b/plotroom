@@ -88,10 +88,12 @@ is stored with symlinks resolved, and a reported directory is resolved the same 
 cannot move a path in or out. Paths compare by whole components: a binding of `/a/b` admits
 `/a/b/c` and not `/a/bc`. The directory is the proxy's own working directory, so launch it with
 `uv --project /path/to/plotroom run ...` rather than `uv --directory`, which changes the
-directory the proxy sees to the checkout. The server does the resolving, so a binding assumes the
-server and the proxy share a filesystem: use it with a local daemon. The proxy reports its
-directory only to a local daemon (the private socket or a loopback URL), never to a remote
-endpoint, so a bound token used through one is refused. A binding admits every directory under it,
+directory the proxy sees to the checkout. The proxy reports its directory only to a local daemon
+(the private socket or a loopback URL), unless you [trust a hosted one](#use-a-hosted-daemon) with
+it, so a bound token used through any other endpoint is refused. The server does the resolving. A
+hosted server does not have the client's directories, so bind the client's real path, as `pwd -P`
+prints it there, and not a symlink to it. Where the same path also exists on the server, the
+server's own symlinks count. A binding admits every directory under it,
 including a lane worktree nested inside the bound checkout (Claude Code's default puts worktrees
 under `.claude/worktrees/`). Bind the orchestrator token to a directory that contains no lane
 worktree, or keep lane worktrees outside the bound tree, after symlinks are resolved. (Binding a
@@ -102,6 +104,43 @@ its own directory, so a caller can report any directory. Every lane runs as the 
 system user, which can read the local token file and so can use any token in it. A binding stops a
 lane from calling the orchestrator's tools by accident, such as through an inherited MCP entry. It
 is not an access control.
+
+### Use a hosted daemon
+
+To reach a daemon on another machine, give the client its HTTPS address and the ID of a token in
+the client's own token file (`~/.config/plotroom/tokens.json`):
+
+```sh
+plotroom connect --stdio --url https://plotroom.example.org/mcp --token-id AGENT_TOKEN_ID \
+  --report-checkout
+```
+
+**`--token-id` with `--url`** looks the ID up in that file, whichever data directory the token was
+issued for, and sends its bearer to that URL. The bearer is never on a command line. This works only
+for a token that is already in the client's file: one that `plotroom token issue` saved there, such
+as for a daemon that has since moved to another machine. For any other token, pass the bearer in
+`PLOTROOM_TOKEN` and leave `--token-id` out. Both flags must be on the command line:
+`PLOTROOM_TOKEN_ID` and `PLOTROOM_URL` do not count, so an inherited variable cannot choose which
+stored bearer goes out or where it goes.
+
+**`--report-checkout` trusts the endpoint in `--url` with this session's checkout.** It is off by
+default, and without it a remote endpoint learns nothing about the client's filesystem. With it, a
+hosted daemon can bind the sessions of a [shared worker](#share-one-worker-token-between-lane-sessions)
+to their lanes and check a [token's directory](#limit-a-token-to-one-directory), and
+`session_worktree` is available, as with a local daemon. Each call with a credential then discloses:
+
+- the proxy's working directory;
+- the state, root path and current branch of the checkout the session works in, or of the directory
+  it named with `session_worktree`;
+- the default branch of that checkout's repository.
+
+`plotroom watch` and `plotroom gate` take the three flags as well. A token limited to a directory
+needs `--report-checkout` there too. The flag needs `--url` on the same command line and has no
+environment variable. It needs HTTPS, except for a loopback address, and the client refuses to start
+otherwise. Redirects are not followed, and nothing is sent when the server's certificate is not
+trusted (a private CA goes in `SSL_CERT_FILE`). Plotroom does not log what is reported, but a proxy
+in front of the daemon could log request headers. It is not access control: a client can report any
+path.
 
 ### Share one worker token between lane sessions
 
@@ -203,8 +242,8 @@ Nothing is cached: after a branch switch the next call is judged by the new bran
 on its lane's branch until the post-merge steps are recorded with `checklist_done`.
 
 **Older clients and remote daemons.** A proxy from before 0.4.0, a direct HTTP caller and a
-proxy talking to a remote endpoint report no checkout (a remote daemon is told nothing about the
-filesystem, so it cannot bind). While their worker holds two or more open lanes, clients that report
+proxy talking to a remote endpoint without [`--report-checkout`](#use-a-hosted-daemon) report no
+checkout, so the daemon cannot bind them. While their worker holds two or more open lanes, clients that report
 no checkout are **read-only**: board reads, `pr_ci` and `ci_log` work as before, for all of the
 worker's lanes, and every write is refused. With one open lane they work as before.
 

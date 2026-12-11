@@ -77,8 +77,9 @@ keeps these fields as they were when the verdict was first reached.
 *From a script:* `plotroom gate PR --head SHA` reads the same verdict once, pinned to that head
 (as `expected_head_sha`; `--main SHA` adds `expected_main_sha`), prints it as JSON and exits. It
 acts on nothing and never starts a daemon: it uses the running local daemon and a locally stored
-clerk or orchestrator token (`--token-id`, or `PLOTROOM_TOKEN_ID`), or `--url` with
-`PLOTROOM_TOKEN`. Its exit status:
+clerk or orchestrator token (`--token-id`, or `PLOTROOM_TOKEN_ID`). `--url` names a
+[hosted daemon](running.md#use-a-hosted-daemon) instead, with `--token-id` or `PLOTROOM_TOKEN`. Its
+exit status:
 
 | Status | Meaning |
 | --- | --- |

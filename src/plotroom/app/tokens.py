@@ -194,6 +194,19 @@ def select_local_token(data_dir: Path, token_id: str | None) -> str | None:
     return next(iter(entries.values()), None)
 
 
+def select_token_by_id(token_id: str, endpoint: str) -> str:
+    """The stored credential with this ID, whichever data directory it was saved under.
+
+    A URL connection has no data directory. ``endpoint`` only names the target in the error.
+    """
+    records = _read_local(local_token_path()).values()
+    found = {entries[token_id] for entries in records if token_id in entries}
+    if len(found) != 1:
+        problem = "several local tokens have" if found else "no local token has"
+        raise TokenError(f"{problem} the selected ID, for use at {endpoint}")
+    return found.pop()
+
+
 class TokenRegistry:
     """The authoritative instance file contains only public IDs, hashes, projects and roles."""
 
