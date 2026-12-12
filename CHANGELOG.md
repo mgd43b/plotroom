@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.2 (2026-12-12)
+
+## What's Changed
+* chore: pin Helm chart target to Plotroom 0.9.1 by @mgd43b in https://github.com/mgd43b/plotroom/pull/492
+* fix: open and clear main_red as soon as a webhook wakes a read of main by @mgd43b in https://github.com/mgd43b/plotroom/pull/495
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.9.1...v0.9.2
+
 ## 0.9.1 (2026-12-11)
 
 ## What's Changed
