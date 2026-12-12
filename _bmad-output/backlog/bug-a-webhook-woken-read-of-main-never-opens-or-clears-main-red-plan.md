@@ -32,7 +32,7 @@ work stays under a fixed limit, and the rate floor, cooldowns and the scheduled 
 
 ## Implementation Notes
 
-Oneshot: about 130 lines of code in three source files, plus tests and docs.
+Oneshot: about 130 lines of code in four source files, plus tests and docs.
 
 **Why a burst hides main today.** Main is already read first within a batch, so order inside a batch is not the
 problem. `WakeQueue.take` starts a batch as soon as one request of the 30 is free and clears what it hands out. The
@@ -64,11 +64,17 @@ again. With seven or more such runs the read can exceed 10 requests, and after a
 scheduled poll. Main then already has an open item, and a passing run still clears it, because the read stops at the
 first success.
 
-**When the report runs.** Once per read of main's CI. Normally right after main's part of the batch, so the item names
-the failing tests when the checks could be read. When the delivery's commit heads nothing any more (main moved before
-its run ended), or the batch also has the repository-wide hint, the whole pass reports: it reads that commit's checks,
-and it does not read main's CI again. If the batch is stopped or rate limited after main's CI was read, the report
-runs on the way out.
+**When the report runs.** Once per read of main's CI. Normally right after main's part of the batch and the checks of
+the runs the delivery named, so the item names the failing tests when the checks could be read. When a head in the
+batch is nobody's (main moved before its run ended), or the batch also has the repository-wide hint, the whole pass
+reports: it reads that commit's checks, and it reads main's CI again only when a failed run's jobs could not be read
+the first time. If the batch is stopped or rate limited after main's CI was read, the report runs on the way out.
+
+**Flakes.** A proof recorded before the wake counts, as in a scheduled pass. Only a newer run of the workflow can
+prove a failure a flake, so the newest failed run cannot be excused by the pass that reads it. One case differs: an
+older commit's run ends red while a newer run has already passed the same job. Its head is then nobody's, so the whole
+pass looks for the proof first; if a cap cuts that pass off, the item can open until the scheduled poll clears it. The
+merge gate judges main by the same evidence meanwhile.
 
 **When the report is cut off.** It asks GitHub nothing (`read_logs=False`), so neither the cap, the floor nor the
 deadline can stop it. It therefore also runs when the rate floor is crossed mid-batch. Its writes are one transaction,
@@ -83,16 +89,17 @@ minute, and at the latest at the scheduled poll.
 **No migration.** The existing events, item kind and resources are used; the queue is in memory. Nothing under
 `src/plotroom/adapters/store_sqlite` changed.
 
-**Files.** `wake.py` (the limits, the share, the `main_ci` target), `webhook.py` (which targets a delivery asks for),
+**Files.** `serve.py` tells the queue whether the project has a `ci_workflow`; without one the `main_ci` target is not
+queued. `wake.py` (the limits, the share, the `main_ci` target), `webhook.py` (which targets a delivery asks for),
 `details.py` (`_forced_main_ci`, and where the report runs). `tests/test_woken_main_red.py` is new; the `rig` in
 `tests/test_github_rate_floor.py` takes a gate policy.
 
-**Checked that the tests bite.** Before review, 11 of the 13 tests then written failed on the old source with the new
-names stubbed, and with only the report step added the burst test and three queue tests failed. After review, five
-mutants of the fix are each caught: judging the stored tip, no share needed to start, a second CI read in a batch, a
-report before the whole pass, and a full queue that drops a hint already waiting. 10 of the final 17 tests fail on the
-old source with the new names stubbed. The reviewer's scripts were run again on the result: 400 fuzzed queues gave no
-refused CI read, no zero wait and a longest wait of 61 seconds.
+**Checked that the tests bite.** On the old source, with the new names stubbed, 13 of the 22 tests fail, the ones for
+criteria 1 to 3 among them; the others guard rules that already held. Nine mutants of the fix are each caught by a
+test: judging the stored tip, no share needed to start, the rest of main's read on the share, a second CI read in a
+batch, reusing a CI read whose jobs are missing, a report before the whole pass, a report before the run's own checks,
+a full queue that drops a hint already waiting, and a CI target without `ci_workflow`. The reviewer's scripts were run
+again on the result: 400 fuzzed queues gave no refused CI read, no zero wait and a longest wait of 61 seconds.
 
 ## Review Triage Log
 
@@ -114,6 +121,17 @@ Two lenses: quick, and an adversarial review with its own scripts. Findings both
 - low, patch: two mutants passed the tests. Both are now caught.
 - own finding, patch: an unexpected error in a batch could leave the "not reported yet" flag set for the next
   scheduled poll, which would then skip its CI read. The scheduled pass now ignores the flag.
+
+Second pass, the same adversarial reviewer on the rework:
+- medium, patch: the whole pass reused a CI read whose failed run had no job list, so no item opened. It reads again
+  now.
+- low, patch: the test that the rest of main's read waits passed with the defect put back. It now spends the requests
+  directly.
+
+Kody, on the first pushed head: three findings, all patched.
+- medium: a former tip that still heads a pull request was reported before its checks were read.
+- medium: a project without `ci_workflow` could spend starts on batches with nothing to read.
+- low: the batch's heads were looked up twice. They are now looked up in one query.
 
 ## Verification
 

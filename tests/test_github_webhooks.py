@@ -1354,8 +1354,8 @@ async def test_a_restart_with_a_hint_pending_recovers_through_the_startup_poll(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A window that never closes in this test: the hint is still pending at the stop.
-    def slow_queue(counters: WakeCounters) -> WakeQueue:
-        return WakeQueue(counters, window=HANG_GUARD * 10)
+    def slow_queue(counters: WakeCounters, *, main_ci: bool) -> WakeQueue:
+        return WakeQueue(counters, window=HANG_GUARD * 10, main_ci=main_ci)
 
     monkeypatch.setattr(serve_module, "WakeQueue", slow_queue)
     config = load_config(signed_config(tmp_path, github_fixture), {})

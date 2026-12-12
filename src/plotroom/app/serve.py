@@ -693,7 +693,9 @@ class Daemon:
             api = GitHubReadClient(github.api_url, github.repository, budget)
             wake = None
             if project_id in self._webhook_keys.sources:
-                wake = WakeQueue(self._webhook_counters)
+                wake = WakeQueue(
+                    self._webhook_counters, main_ci=github.merge_gate_policy.ci_workflow is not None
+                )
                 self._wake_queues[project_id] = wake
                 # Resolved in the background, never by a request; owned by the runtime.
                 inputs.append(partial(self._webhook_keys.resolve, project_id))

@@ -117,10 +117,12 @@ class WakeQueue:
         *,
         now: Callable[[], float] = time.monotonic,
         window: float = WINDOW_SECONDS,
+        main_ci: bool = True,
     ) -> None:
         self.counters = counters if counters is not None else WakeCounters()
         self.now = now
         self._window = window
+        self._main_ci = main_ci  # whether the project names the workflow that judges main
         self._seen: OrderedDict[str, float] = OrderedDict()
         self._open: dict[WakeTarget, None] = {}  # the window still collecting
         self._closes_at: float | None = None
@@ -146,7 +148,7 @@ class WakeQueue:
 
     def offer(self, delivery_id: str, targets: Iterable[WakeTarget]) -> str:
         """Check and record a delivery, and schedule its targets, in one synchronous step."""
-        wanted = list(dict.fromkeys(targets))
+        wanted = [t for t in dict.fromkeys(targets) if self._main_ci or t != MAIN_CI_HINT]
         if not wanted:
             return IGNORED
         now = self.now()

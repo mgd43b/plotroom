@@ -104,8 +104,8 @@ For the burst: a project's woken polls share one allowance of requests a minute,
 - Code locations, for the builder: `_report_red_main`, `_forced_main` and `_forced_batch` in `src/plotroom/adapters/github/details.py`; `WakeQueue` in `src/plotroom/adapters/github/wake.py`.
 - Risk: medium, because the limits on woken requests protect a rate limit other tools share, and a wrong report hides or invents a broken main.
 - Severity: P2. The scheduled poll does open and clear the item, late.
-- Finding, not a criterion: in the trial one scheduled cycle that ended 66 seconds after a failed run on main did not raise the item, and the next one did. The code can miss it, and each way ends at the next cycle that reads main.
-  1. A scheduled cycle reads main's CI near its start and reports from that read at its end, so a run that completes in between is missed. A cycle that takes longer than about 66 seconds explains the trial's case. This is the likeliest cause, and a test shows it.
+- Finding, not a criterion: in the trial one scheduled cycle that ended 66 seconds after a failed run on main did not raise the item, and the next one did. The code can miss it in the ways below, and each ends at the next cycle that reads main. Which one happened is not established: it needs that cycle's duration and its log lines.
+  1. A scheduled cycle reads main's CI near its start and reports from that read at its end, so a run that completes in between is missed. It explains the trial's case only if that cycle read main's CI more than about 66 seconds before it ended. A test shows this way.
   2. When the failed run's job list cannot be read, the CI read is kept with its jobs marked unread. The verdict is then unreadable, the item is left as it was, and no log line says so.
   3. A cycle whose pull request list poll fails or does not commit skips the detail pass, the report included. Its log line about requests is still written.
   4. A rate limit anywhere in the detail pass ends it before the report. A hold under the rate floor skips the report too. Both are logged.

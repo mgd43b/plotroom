@@ -41,12 +41,14 @@ from plotroom.adapters.github.wake import (
     reading_main_ci,
 )
 from plotroom.adapters.github.wake import MAIN_CI as MAIN_CI_KIND
+from plotroom.core.events import NewEvent
 from plotroom.core.github import DETAILS
 from plotroom.core.github_projection import MAIN as MAIN_RESOURCE
 from plotroom.core.github_projection import MAIN_CI, TIP_FIRST_SEEN
 from plotroom.core.main_red import MAIN_RED, MAIN_RED_REPORTED
+from plotroom.core.merge_flakes import MAIN_FLAKE_EVENT
 from plotroom.core.merge_gate import GatePolicy
-from test_github_details import MAIN_SHA, NOW, Fixture
+from test_github_details import FIRST, MAIN_SHA, NOW, Fixture
 from test_github_rate_floor import API, FLOOR, REPO, Rig, rig
 from test_github_webhooks import SECRET, Allow, Clock, Delivery, receiver_for, sign
 
@@ -206,6 +208,7 @@ class Rest:
 
     r: Rig
     clock: Clock = field(default_factory=Clock)
+    spent: int = 0  # ordinary requests already used when the rest begins
     opened: list[float] = field(default_factory=lambda: list[float]())  # seconds of rest
     closed: list[float] = field(default_factory=lambda: list[float]())
     requests: list[float] = field(default_factory=lambda: list[float]())
@@ -221,6 +224,7 @@ class Rest:
             {"p": SECRET}, {"p": "fixture/repo"}, clock=self.clock
         )
         queue = queues["p"]
+        assert all(queue.admit_request() for _ in range(self.spent))
         poller = GitHubPoller(
             r.ledger,
             r.clock,
@@ -318,6 +322,41 @@ async def test_the_woken_item_names_the_failure_and_the_scheduled_poll_adds_the_
         assert await reported(r) == 1
 
 
+async def test_a_wake_does_not_reopen_an_acknowledged_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def tail(*_: object) -> tuple[bytes, int]:
+        return b"FAILED tests/test_x.py::test_y\nassert 1 == 2", 44
+
+    monkeypatch.setattr(job_logs_module, "download_tail", tail)
+    async with main_rig(tmp_path) as (r, github):
+        github.finish(101, "failure")
+        await r.details.forced_poll(r.client, RUN_WAKE)
+        [item] = await red(r)
+        await r.ledger.execute("orchestrator", "ack", "ack-main-red", {"item": item.id})
+        for again in (r.details.forced_poll(r.client, RUN_WAKE), scheduled_poll(r)):
+            await again  # the scheduled poll also adds the job's log
+            assert [row for row in await red(r) if row.state == "open"] == []
+        assert await reported(r) == 1
+
+
+async def test_a_wake_does_not_report_a_proven_flake(tmp_path: Path) -> None:
+    async with main_rig(tmp_path) as (r, github):
+        github.finish(101, "failure")
+        proof = {"repository": REPO, "head_sha": MAIN_SHA, "check_id": 2101}
+        await r.ledger.run(
+            "system",
+            lambda uow: uow.append(
+                NewEvent("core", MAIN_FLAKE_EVENT, f"{REPO}:{MAIN_SHA}:2101", proof)
+            ),
+        )
+        await r.details.forced_poll(r.client, RUN_WAKE)
+        ci = await r.ledger.github_resource(REPO, MAIN_CI)
+        assert ci is not None
+        assert ci.records[0].key == "101/1"
+        assert await red(r) == []
+
+
 async def test_a_run_that_ends_during_a_scheduled_cycle_is_reported_by_its_own_wake(
     tmp_path: Path,
 ) -> None:
@@ -360,6 +399,14 @@ async def test_a_burst_of_check_runs_does_not_hide_a_red_main(
         assert len(rest.opened) == 1
         assert rest.opened[0] <= 20.5 + 2
         assert rest.busiest_minute() <= ALL_REQUESTS
+
+
+def test_a_project_without_a_ci_workflow_queues_no_read_of_it() -> None:
+    queue = WakeQueue(now=Clock(), window=0.0, main_ci=False)
+    assert all(queue.admit_request() for _ in range(MAX_REQUESTS))
+    queue.offer("run", list(RUN_WAKE))
+    assert queue.take() is None  # no start is spent on a batch with nothing to read
+    assert queue.pending == len(RUN_WAKE) - 1
 
 
 def test_a_full_queue_still_takes_the_main_hint() -> None:
@@ -513,20 +560,50 @@ async def test_a_failed_run_of_an_older_commit_is_reported_once_with_its_tests(
         assert ci.attributes["head_sha"] == NEW_TIP
 
 
+async def test_a_run_whose_jobs_could_not_be_read_is_read_again_by_the_same_batch(
+    tmp_path: Path,
+) -> None:
+    async with main_rig(tmp_path) as (r, github):
+        github.finish(101, "failure")
+        served = github.handle
+        failed: list[None] = []
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/actions/runs/101/attempts/1/jobs") and not failed:
+                failed.append(None)
+                return httpx.Response(502)
+            return served(request)
+
+        github.handle = handle  # pyright: ignore[reportAttributeAccessIssue]
+        await r.details.forced_poll(r.client, {REPOSITORY_WIDE, *RUN_WAKE})
+        assert failed
+        assert [item.subject_ref for item in await red(r)] == ["101/1"]
+
+
+async def test_a_failed_run_on_a_pull_requests_head_is_reported_with_its_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with main_rig(tmp_path) as (r, github):
+        reports = count_reports(monkeypatch)
+        # The run's commit is no longer the tip but still heads a pull request (4).
+        github.finish(101, "failure", FIRST)
+        await r.details.forced_poll(r.client, run_wake(FIRST))
+        assert len(reports) == 1
+        [item] = await red(r)
+        assert [entry["test"] for entry in item.context["jobs"][0]["tests"]] == ["test_x::test_y"]
+
+
 async def test_after_a_burst_the_rest_of_mains_read_waits_for_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with main_rig(tmp_path) as (r, github):
 
-        def check(n: int) -> Callable[[], tuple[str, dict[str, Any]]]:
-            return lambda: check_run(f"{n:040x}")
-
         def pushed() -> tuple[str, dict[str, Any]]:
             github.tip = NEW_TIP
             return "push", {"ref": "refs/heads/trunk"}
 
-        rest = Rest(r)
-        await rest.run(monkeypatch, 100, [*[(n, check(n + 1)) for n in range(5)], (10, pushed)])
+        rest = Rest(r, spent=MAX_REQUESTS)  # by a burst just before
+        await rest.run(monkeypatch, 100, [(10, pushed)])
         main = await r.ledger.github_resource(REPO, MAIN_RESOURCE)
         assert main is not None
         assert main.attributes["head_sha"] == NEW_TIP

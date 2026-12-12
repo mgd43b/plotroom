@@ -1006,7 +1006,9 @@ class GitHubDetailPoller:
                 ci_branch = await self.ledger.github_resource(api.repository, MAIN)
             if forced and self._main_ci_unreported:  # this woken batch read it first
                 main_ci = await self.ledger.github_resource(api.repository, MAIN_CI)
-            else:
+            if main_ci is None or any(
+                run.details.get("jobs_complete") is False for run in main_ci.records
+            ):  # not read, or a run's jobs were not
                 main_ci = await self._refresh(
                     MAIN_CI,
                     "",
@@ -2039,11 +2041,14 @@ class GitHubDetailPoller:
             await self._forced_repository(client, list_poll)  # reports main's CI at its end
         elif wake.MAIN in by_kind:
             await self._forced_main(client, token)
-        if self._main_ci_unreported and not [
-            sha for sha in heads if await self._head_pulls(sha) is None
-        ]:
-            # As a forced pass does: the scheduled one reads the job logs. With a head unknown
-            # here the whole pass below reports, once and with that head's checks.
+        if self._main_ci_unreported and not await self._unknown_heads(heads):
+            # As a forced pass does: the scheduled one reads the job logs. The checks of the run
+            # come first, as they name its failing tests. With a head unknown here the whole
+            # pass below reports, once and with that head's checks.
+            main_ci = await self.ledger.github_resource(self.api.repository, MAIN_CI)
+            runs = main_ci.records if main_ci is not None else ()
+            for sha in sorted({run.fields["head_sha"] for run in runs}.intersection(heads)):
+                await self._forced_checks(client, token, sha)
             await self._report_red_main(client, token, 0, read_logs=False)
         for key in by_kind.get(wake.PULL, ()):
             await self._forced_pull(client, token, int(key))
@@ -2215,20 +2220,25 @@ class GitHubDetailPoller:
             pull=pull,
         )
 
-    async def _head_pulls(self, sha: str) -> tuple[PullRequest, ...] | None:
-        """The projected PRs at a head; None when it has none and is not main's head."""
+    async def _unknown_heads(self, heads: Collection[str]) -> set[str]:
+        """Those of ``heads`` that head no projected PR and are not main's head."""
         repository = self.api.repository
-        pulls = await self.ledger.run("system", lambda uow: uow.pulls_at_heads(repository, (sha,)))
+        pulls = await self.ledger.run("system", lambda uow: uow.pulls_at_heads(repository, heads))
         main = await self.ledger.github_resource(repository, MAIN)
-        if not pulls and (main is None or main.attributes.get("head_sha") != sha):
-            return None
-        return pulls
+        known = {pull.head_sha for pull in pulls}
+        return {
+            sha
+            for sha in heads
+            if sha not in known and (main is None or main.attributes.get("head_sha") != sha)
+        }
 
     async def _forced_checks(self, client: httpx.AsyncClient, token: str, sha: str) -> bool:
         """A projected head's checks, with its commit statuses where the scheduled pass reads
         them. False when the SHA heads no projected PR and is not main's head."""
-        pulls = await self._head_pulls(sha)
-        if pulls is None:
+        repository = self.api.repository
+        pulls = await self.ledger.run("system", lambda uow: uow.pulls_at_heads(repository, (sha,)))
+        main = await self.ledger.github_resource(repository, MAIN)
+        if not pulls and (main is None or main.attributes.get("head_sha") != sha):
             return False
         await self._read_head_checks(
             client, token, sha, pulls, statuses=sha in await self._status_heads(pulls)
