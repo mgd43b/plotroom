@@ -254,10 +254,10 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
 
   ```sh
   docker pull ghcr.io/mgd43b/plotroom:0.1.2
-  helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.1.1
+  helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.9.1
   ```
 
-  The latest Helm chart is 0.1.1, and it pins the 0.1.1 image.
+  The latest Helm chart is 0.9.1, and it pins the 0.9.1 image.
 
 - **Woken by GitHub webhooks**, optionally: give a project a signing secret
   (`PLOTROOM_MYAPP_GITHUB_WEBHOOK_SECRET`, `webhook_secret_file` or `webhook_secret_ref`) and point
@@ -296,8 +296,8 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
 
 Plotroom is young and usable today. Version 0.1.2 is a [GitHub release], a [PyPI package] and a
 [GHCR image] with native `linux/amd64` and `linux/arm64` variants. The public
-[Helm OCI chart](https://github.com/users/mgd43b/packages/container/charts%2Fplotroom/1666409399)
-is still at 0.1.1 and pins the 0.1.1 image.
+[Helm OCI chart](https://github.com/mgd43b/plotroom/pkgs/container/charts%2Fplotroom)
+is at 0.9.1 and pins the 0.9.1 image.
 
 - **Works in 0.1.2:** lanes, claims and overlaps, `next` and `wait`, `merge_gate`, post-merge
   checklists, triggers, decisions, asks and goals, briefs, search and spend caps.
