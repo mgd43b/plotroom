@@ -253,7 +253,7 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
   chart on kind.
 
   ```sh
-  docker pull ghcr.io/mgd43b/plotroom:0.1.2
+  docker pull ghcr.io/mgd43b/plotroom:0.9.1
   helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.9.1
   ```
 
