@@ -504,6 +504,9 @@ class GitHubDetailPoller:
         ] = {}
         # The heads a woken batch has read, and whether with their statuses: read each once.
         self._batch_heads: dict[str, bool] | None = None
+        # Whether a woken batch has read main's CI and not yet judged it for the red-main item.
+        # Until it has, the batch does not read it again.
+        self._main_ci_unreported = False
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
         """Read authoritative evidence on demand for a pinned clerk recheck."""
@@ -816,6 +819,7 @@ class GitHubDetailPoller:
         self, client: httpx.AsyncClient, token: str, deadline: float, *, read_logs: bool = True
     ) -> None:
         """Keep the logs of a red main run's failing jobs and open (or clear) its one item."""
+        self._main_ci_unreported = False
         repository = self.api.repository
         policy = self.ledger.merge_gate_policy
         if self.ci_workflow is None:
@@ -1000,19 +1004,25 @@ class GitHubDetailPoller:
             ci_branch = main
             if ci_branch is None and wait_for_tip:
                 ci_branch = await self.ledger.github_resource(api.repository, MAIN)
-            main_ci = await self._refresh(
-                MAIN_CI,
-                "",
-                lambda previous: fetch_main_ci(
-                    api,
-                    client,
-                    token,
-                    workflow,
-                    previous,
-                    ci_branch,
-                    tip_clock=tip_clock,
-                ),
-            )
+            if forced and self._main_ci_unreported:  # this woken batch read it first
+                main_ci = await self.ledger.github_resource(api.repository, MAIN_CI)
+            if main_ci is None or any(
+                run.details.get("jobs_complete") is False for run in main_ci.records
+            ):  # not read, or a run's jobs were not
+                main_ci = await self._refresh(
+                    MAIN_CI,
+                    "",
+                    lambda previous: fetch_main_ci(
+                        api,
+                        client,
+                        token,
+                        workflow,
+                        previous,
+                        ci_branch,
+                        tip_clock=tip_clock,
+                    ),
+                )
+                self._main_ci_unreported = forced and main_ci is not None
         issues = (
             None
             if gate_only
@@ -1993,10 +2003,20 @@ class GitHubDetailPoller:
         list_poll: Callable[[httpx.AsyncClient], Awaitable[object]] | None,
     ) -> None:
         self._batch_heads = {}
+        self._main_ci_unreported = False
+        stopped: Exception | None = None
         try:
             await self._forced_batch(client, token, targets, list_poll)
+        except (ForcedReadStopped, GitHubRateLimited) as exc:
+            stopped = exc
         finally:
             self._batch_heads = None
+        if self._main_ci_unreported:
+            # The batch read main's CI and ended, or was cut off, before judging it. The report
+            # asks GitHub nothing, so no stop applies to it.
+            await self._report_red_main(client, token, 0, read_logs=False)
+        if stopped is not None:
+            raise stopped
 
     def _optional_reads(self) -> bool:
         """Whether reads nothing needs right now may run (above twice the floor)."""
@@ -2014,17 +2034,29 @@ class GitHubDetailPoller:
         for target in sorted(targets):
             by_kind.setdefault(target.kind, []).append(target.key)
         repository_wide = wake.REPOSITORY in by_kind
+        heads = sorted({*by_kind.get(wake.CHECKS, ()), *by_kind.get(wake.STATUS, ())})
+        if wake.MAIN_CI in by_kind:
+            await self._forced_main_ci(client, token)
         if repository_wide:
-            await self._forced_repository(client, list_poll)
+            await self._forced_repository(client, list_poll)  # reports main's CI at its end
         elif wake.MAIN in by_kind:
             await self._forced_main(client, token)
+        if self._main_ci_unreported and not await self._unknown_heads(heads):
+            # As a forced pass does: the scheduled one reads the job logs. The checks of the run
+            # come first, as they name its failing tests. With a head unknown here the whole
+            # pass below reports, once and with that head's checks.
+            main_ci = await self.ledger.github_resource(self.api.repository, MAIN_CI)
+            runs = main_ci.records if main_ci is not None else ()
+            for sha in sorted({run.fields["head_sha"] for run in runs}.intersection(heads)):
+                await self._forced_checks(client, token, sha)
+            await self._report_red_main(client, token, 0, read_logs=False)
         for key in by_kind.get(wake.PULL, ()):
             await self._forced_pull(client, token, int(key))
         for key in by_kind.get(wake.REVIEWS, ()):
             if str(key) not in by_kind.get(wake.PULL, ()):
                 await self._forced_threads(client, token, int(key))
         unknown_head = False
-        for sha in sorted({*by_kind.get(wake.CHECKS, ()), *by_kind.get(wake.STATUS, ())}):
+        for sha in heads:
             if not await self._forced_checks(client, token, sha):
                 unknown_head = True
         if wake.ISSUES in by_kind and not repository_wide:
@@ -2046,11 +2078,40 @@ class GitHubDetailPoller:
             await list_poll(client)
         await self.poll(client, forced=True)
 
-    async def _forced_main(self, client: httpx.AsyncClient, token: str) -> None:
-        """The default branch's head and runs, its CI workflow, and the head's checks."""
+    async def _forced_main_ci(self, client: httpx.AsyncClient, token: str) -> None:
+        """The CI workflow's history on the default branch, on the share kept for it.
+
+        It comes before every other read of a batch, and finds the branch and its tip itself: it
+        is all the red-main item needs, while the read of every workflow's runs costs a request
+        for each unfinished one.
+        """
+        if (workflow := self.ci_workflow) is None:
+            return
         api = self.api
         wait_for_tip = self.ledger.merge_gate_policy.wait_for_main_tip
-        tip_clock = self.clock if wait_for_tip else None
+        main = await self.ledger.github_resource(api.repository, MAIN) if wait_for_tip else None
+        # Only when the tip was first seen may come from the stored row, never the tip itself.
+        seen = replace(main, complete=False) if main is not None else None
+        with wake.reading_main_ci():
+            main_ci = await self._refresh(
+                MAIN_CI,
+                "",
+                lambda previous: fetch_main_ci(
+                    api,
+                    client,
+                    token,
+                    workflow,
+                    previous,
+                    seen,
+                    tip_clock=self.clock if wait_for_tip else None,
+                ),
+            )
+        self._main_ci_unreported = main_ci is not None
+
+    async def _forced_main(self, client: httpx.AsyncClient, token: str) -> None:
+        """The default branch's head and runs, and the head's checks."""
+        api = self.api
+        wait_for_tip = self.ledger.merge_gate_policy.wait_for_main_tip
         previous_ci = (
             await self.ledger.github_resource(api.repository, MAIN_CI) if wait_for_tip else None
         )
@@ -2063,21 +2124,10 @@ class GitHubDetailPoller:
                 token,
                 self.image_jobs,
                 previous,
-                tip_clock=tip_clock,
+                tip_clock=self.clock if wait_for_tip else None,
                 previous_ci=previous_ci,
             ),
         )
-        if (workflow := self.ci_workflow) is not None:
-            ci_branch = main
-            if ci_branch is None and wait_for_tip:
-                ci_branch = await self.ledger.github_resource(api.repository, MAIN)
-            await self._refresh(
-                MAIN_CI,
-                "",
-                lambda previous: fetch_main_ci(
-                    api, client, token, workflow, previous, ci_branch, tip_clock=tip_clock
-                ),
-            )
         if main is not None:
             await self._forced_checks(client, token, main.attributes["head_sha"])
 
@@ -2169,6 +2219,18 @@ class GitHubDetailPoller:
             pulls=(number,),
             pull=pull,
         )
+
+    async def _unknown_heads(self, heads: Collection[str]) -> set[str]:
+        """Those of ``heads`` that head no projected PR and are not main's head."""
+        repository = self.api.repository
+        pulls = await self.ledger.run("system", lambda uow: uow.pulls_at_heads(repository, heads))
+        main = await self.ledger.github_resource(repository, MAIN)
+        known = {pull.head_sha for pull in pulls}
+        return {
+            sha
+            for sha in heads
+            if sha not in known and (main is None or main.attributes.get("head_sha") != sha)
+        }
 
     async def _forced_checks(self, client: httpx.AsyncClient, token: str, sha: str) -> bool:
         """A projected head's checks, with its commit statuses where the scheduled pass reads

@@ -155,8 +155,8 @@ on one App installation can share its webhook and secret.
 | `pull_request` | That pull request by number, then its checks and detail reads (the list cursor stays); for a merge, its merge record too, so a merge outside the gate is judged at once |
 | `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread` | That pull request's review threads |
 | `check_run`, `check_suite`, `status` | The head's checks, with its commit statuses where the gate reads them |
-| `workflow_run` | The default branch's runs and CI when the run is on it, and the head's checks |
-| `push` | The default branch's head, runs, CI and checks; a tag or other branch is ignored |
+| `workflow_run` | The default branch's CI and runs when the run is on it, and the head's checks; then `main_red` is opened or cleared |
+| `push` | The default branch's head, CI, runs and checks, then `main_red` as above; a tag or other branch is ignored |
 | `issues`, `issue_comment` | The issue step: issues, comments, ask histories and the issue tree |
 | `label` | The whole repository's cycle |
 | `deployment`, `deployment_status` | That deployment, read from GitHub, and its statuses |
@@ -172,15 +172,27 @@ means the signature header is missing, malformed or repeated (the body is not re
 secret. 413 means the body is over 2 MiB. 400 means a supported event's body is not a JSON object.
 404 means no project has a secret, and 405 a method other than POST.
 
+With `ci_workflow` set, a woken read of the default branch judges main from what it read: it opens,
+updates or clears the [`main_red`](tools.md) and `main_unverified` items as a scheduled cycle does,
+without waiting for one. It reads no job logs, so a `main_red` item it opens names the run and the
+failed jobs, with their annotated tests when the batch could read the checks too; the next scheduled
+poll adds what is missing and the log excerpts. If the woken poll is cut off after it read main's CI,
+the items still follow that read; if it is cut off before, nothing changes until the next poll.
+
 Woken polls are bounded per project. Deliveries for the same target within one second of the first
-make one poll. A project starts at most 6 woken polls and spends at most 30 GitHub requests on them
-in any minute, keeps at most 64 targets waiting, and remembers up to 4,096 delivery IDs for 24
-hours, so a redelivery does not poll again. Every woken request stays above the
+make one poll. In any minute a project starts at most 6 woken polls and spends at most 30 GitHub
+requests on them. The read of main's CI has a share of its own beyond those, 2 starts and 10
+requests that nothing else can use, so a burst of other deliveries does not hold back a finished run
+of main. That read takes about five requests, and may also use what the others leave; it waits, for
+up to a minute, only when earlier reads of main's CI used the share. All woken work together stays
+within 8 starts and 40 requests a minute. A project keeps at most 64 targets waiting (and always
+takes one more for main's CI), and remembers up to 4,096 delivery IDs for 24 hours, so a redelivery
+does not poll again. Every woken request stays above the
 [rate floor](running.md#keep-githubs-rate-limit-for-your-other-tools) and honors a cooldown; the
 reserve that keeps a merge verdict fresh is the scheduled poll's alone. The scheduled poll keeps its
 own deadline: a woken poll stops at its next request once the interval is up, and what it was
-reading is left for that poll. Woken polls start after the process's first full pass. Hints are
-kept in memory only, so after a restart, or when a hint is dropped, the next interval covers it.
+reading is left for that poll. Woken polls start after the process's first full pass. Hints are kept
+in memory only, so after a restart, or when a hint is dropped, the next interval covers it.
 
 Each delivery logs one line with the event (or `other` for one Plotroom does not handle), the
 delivery ID when it is a UUID, the outcome, and running counts of deliveries received, signatures

@@ -37,6 +37,7 @@ from plotroom.adapters.github.wake import (
     DUPLICATE,
     ISSUES,
     MAIN,
+    MAIN_CI,
     MAX_DELIVERY_IDS,
     MAX_PENDING,
     MAX_REQUESTS,
@@ -623,7 +624,7 @@ HEAD = "a" * 40
             "workflow_run",
             {"workflow_run": {"head_sha": HEAD, "head_branch": "trunk"}},
             "trunk",
-            [WakeTarget(MAIN), WakeTarget(CHECKS, HEAD)],
+            [WakeTarget(MAIN_CI), WakeTarget(MAIN), WakeTarget(CHECKS, HEAD)],
         ),
         (
             "workflow_run",
@@ -631,11 +632,16 @@ HEAD = "a" * 40
             "trunk",
             [WakeTarget(CHECKS, HEAD)],
         ),
-        ("push", {"ref": "refs/heads/trunk"}, "trunk", [WakeTarget(MAIN)]),
+        ("push", {"ref": "refs/heads/trunk"}, "trunk", [WakeTarget(MAIN_CI), WakeTarget(MAIN)]),
         ("push", {"ref": "refs/heads/feature"}, "trunk", []),
         ("push", {"ref": "refs/tags/v1"}, "trunk", []),
-        ("push", {"ref": "refs/heads/feature"}, None, [WakeTarget(MAIN)]),
-        ("push", {"ref": "refs/heads/feature"}, "main", [WakeTarget(MAIN)]),  # default moved
+        ("push", {"ref": "refs/heads/feature"}, None, [WakeTarget(MAIN_CI), WakeTarget(MAIN)]),
+        (
+            "push",
+            {"ref": "refs/heads/feature"},
+            "main",
+            [WakeTarget(MAIN_CI), WakeTarget(MAIN)],
+        ),  # default moved
         ("issues", {"issue": {"number": 3}}, None, [WakeTarget(ISSUES)]),
         ("issue_comment", {"issue": {"number": 3}}, None, [WakeTarget(ISSUES)]),
         ("issue_comment", {"issue": {"pull_request": {}}}, None, [REPOSITORY_WIDE]),
@@ -1348,8 +1354,8 @@ async def test_a_restart_with_a_hint_pending_recovers_through_the_startup_poll(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A window that never closes in this test: the hint is still pending at the stop.
-    def slow_queue(counters: WakeCounters) -> WakeQueue:
-        return WakeQueue(counters, window=HANG_GUARD * 10)
+    def slow_queue(counters: WakeCounters, *, main_ci: bool) -> WakeQueue:
+        return WakeQueue(counters, window=HANG_GUARD * 10, main_ci=main_ci)
 
     monkeypatch.setattr(serve_module, "WakeQueue", slow_queue)
     config = load_config(signed_config(tmp_path, github_fixture), {})

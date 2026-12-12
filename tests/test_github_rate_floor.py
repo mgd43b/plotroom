@@ -81,8 +81,12 @@ class Rig:
 
 @asynccontextmanager
 async def rig(
-    directory: Path, remaining: int, floor: RateFloor | None = None
+    directory: Path,
+    remaining: int,
+    floor: RateFloor | None = None,
+    policy: GatePolicy | None = None,
 ) -> AsyncGenerator[Rig]:
+    policy = policy or GatePolicy(1)
     clock = FixedClock()
     provider = Provider(Fixture(), clock, remaining)
     budget = RateBudget(clock, floor or RateFloor(count=FLOOR))
@@ -95,7 +99,7 @@ async def rig(
         build_catalog(frozenset(), github_repository=REPO),
         clock,
         github_repository=REPO,
-        merge_gate_policy=GatePolicy(1),
+        merge_gate_policy=policy,
         live_merge_controller=False,
     )
     ledger.start()
@@ -123,6 +127,7 @@ async def rig(
                     credential,
                     ("image",),
                     include_issue_tree=True,
+                    ci_workflow=policy.ci_workflow,
                 ),
                 client,
             )
