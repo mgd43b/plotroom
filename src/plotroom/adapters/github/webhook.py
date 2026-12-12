@@ -32,6 +32,7 @@ from plotroom.adapters.github.wake import (
     DUPLICATE,
     ISSUES,
     MAIN,
+    MAIN_CI,
     PULL,
     QUEUED,
     REPOSITORY_WIDE,
@@ -208,7 +209,7 @@ def classify(
             return (REPOSITORY_WIDE,)
         branch = run.get("head_branch")
         if default_branch is None or branch == default_branch:
-            return (WakeTarget(MAIN), WakeTarget(CHECKS, sha))
+            return (WakeTarget(MAIN_CI), WakeTarget(MAIN), WakeTarget(CHECKS, sha))
         return (WakeTarget(CHECKS, sha),)
     if event == "push":
         ref = payload.get("ref")
@@ -217,7 +218,10 @@ def classify(
         branch = ref.removeprefix("refs/heads/")
         stated = _object(payload.get("repository")).get("default_branch")
         if default_branch is None or stated != default_branch or branch == default_branch:
-            return (WakeTarget(MAIN),)  # re-read GitHub to settle the default branch
+            return (
+                WakeTarget(MAIN_CI),
+                WakeTarget(MAIN),
+            )  # re-read GitHub to settle the default branch
         return ()  # a confirmed nondefault branch
     if event == "issues":
         return (WakeTarget(ISSUES),)

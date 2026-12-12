@@ -117,6 +117,9 @@ error. A passing test's line (pytest `PASSED`, go `--- PASS`, node:test `✔` or
 `✓` or `[n/m]`) is never an error line, whatever its test name says. GitHub's own annotation
 for a failed step, which says only "Process completed with exit code 1.", is not used as a
 test or an excerpt, and neither is any other annotation of the workflow itself.
+The item opens and clears on the scheduled poll, and sooner when a
+[GitHub webhook](features.md#wake-polling-from-github-webhooks) wakes a read of main. An item a
+webhook opened has `log_kept: false` and no log excerpt until the next scheduled poll reads the logs.
 
 *Which annotations are tests:* a failure annotation lists a test only when its title is a test id
 (it holds `::`, ` > ` or ` › `, as pytest and JUnit ids and vitest and jest full names do), or the

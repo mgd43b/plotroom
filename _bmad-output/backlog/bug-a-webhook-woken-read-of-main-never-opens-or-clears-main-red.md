@@ -104,7 +104,9 @@ For the burst: a project's woken polls share one allowance of requests a minute,
 - Code locations, for the builder: `_report_red_main`, `_forced_main` and `_forced_batch` in `src/plotroom/adapters/github/details.py`; `WakeQueue` in `src/plotroom/adapters/github/wake.py`.
 - Risk: medium, because the limits on woken requests protect a rate limit other tools share, and a wrong report hides or invents a broken main.
 - Severity: P2. The scheduled poll does open and clear the item, late.
-- Finding, not a criterion: in the trial one scheduled cycle that ended 66 seconds after a failed run on main did not raise the item, and the next one did. The code can miss it in two ways, and both end at the next cycle.
-  1. A scheduled cycle reads main's CI near its start and reports from that read at its end. A run that completes in between is missed. A cycle that takes longer than about 66 seconds explains the trial's case.
-  2. When the failed run's job list cannot be read, the CI read is kept with its jobs marked unread. The verdict is then unreadable, so the item is left as it was, and no log line says so.
-  No conditional request is involved: the reads of main's runs send no `ETag`. GitHub listing the run late would look the same and cannot be ruled out from the code. The first is not a defect of the woken path, and this fix covers it when the delivery arrives: a delivery during a cycle wakes a read right after it.
+- Finding, not a criterion: in the trial one scheduled cycle that ended 66 seconds after a failed run on main did not raise the item, and the next one did. The code can miss it, and each way ends at the next cycle that reads main.
+  1. A scheduled cycle reads main's CI near its start and reports from that read at its end, so a run that completes in between is missed. A cycle that takes longer than about 66 seconds explains the trial's case. This is the likeliest cause, and a test shows it.
+  2. When the failed run's job list cannot be read, the CI read is kept with its jobs marked unread. The verdict is then unreadable, the item is left as it was, and no log line says so.
+  3. A cycle whose pull request list poll fails or does not commit skips the detail pass, the report included. Its log line about requests is still written.
+  4. A rate limit anywhere in the detail pass ends it before the report. A hold under the rate floor skips the report too. Both are logged.
+  No conditional request is involved: the reads of main's runs send no `ETag`. GitHub listing the run late would look the same and cannot be ruled out from the code. None of these is in the woken path. The woken read covers the first, because a delivery that arrives during a cycle wakes a read right after it.
