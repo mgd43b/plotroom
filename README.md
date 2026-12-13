@@ -57,9 +57,10 @@ system asks for reduced motion.
 | **Keep your word** | `decide`, `ask`, `goal_set`, `goal` | Records your decisions word for word with where you said them, tracks questions tied to an issue comment and flags the stale ones, and checks goals like "every open issue in milestone 1 has an owner". |
 | **And the rest** | `brief`, `search`, `budget_open`, `token_ref` | Drafts handoffs from the ticket, searches messages, decisions, asks, issue comments and PR bodies, tracks a run's spend against its cap and queues a stop request when it gets there, and reads the GitHub token from 1Password. |
 
-Every token is bound to one project and one role: `orchestrator`, `clerk`, `worker:<name>`,
-`drain` or `bridge`. Each call is checked against the caller's role, and anything not allowed is
-refused with `forbidden`. The merge gate advises, and a person or a clerk session does the merge.
+Every token is bound to one project and one role: `orchestrator`, `observer`, `clerk`,
+`worker:<name>`, `drain` or `bridge`. Each call is checked against the caller's role, and anything
+not allowed is refused with `forbidden`. The merge gate advises, and a person or a clerk session
+does the merge.
 [The main tools, by job →](docs/tools.md)
 
 ## Quick start
@@ -253,11 +254,12 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
   chart on kind.
 
   ```sh
-  docker pull ghcr.io/mgd43b/plotroom:0.9.1
+  docker pull ghcr.io/mgd43b/plotroom:0.9.2
   helm pull oci://ghcr.io/mgd43b/charts/plotroom --version 0.9.1
   ```
 
-  The latest Helm chart is 0.9.1, and it pins the 0.9.1 image.
+  The chart is published separately from the app, and each chart version pins the image of the
+  same version. Chart 0.9.1 is the latest, so it runs the 0.9.1 image, not 0.9.2.
 
 - **Woken by GitHub webhooks**, optionally: give a project a signing secret
   (`PLOTROOM_MYAPP_GITHUB_WEBHOOK_SECRET`, `webhook_secret_file` or `webhook_secret_ref`) and point
@@ -294,18 +296,22 @@ lanes' claims, and keep a merged lane open until its post-merge check is recorde
 
 ## Status
 
-Plotroom is young and usable today. Version 0.1.2 is a [GitHub release], a [PyPI package] and a
-[GHCR image] with native `linux/amd64` and `linux/arm64` variants. The public
-[Helm OCI chart](https://github.com/mgd43b/plotroom/pkgs/container/charts%2Fplotroom)
-is at 0.9.1 and pins the 0.9.1 image.
+Plotroom is young and usable today. The latest version is a [GitHub release], a [PyPI package] and
+a [GHCR image] with native `linux/amd64` and `linux/arm64` variants. The public [Helm OCI chart] is
+published separately, so the version it runs can be behind the latest release.
 
-- **Works in 0.1.2:** lanes, claims and overlaps, `next` and `wait`, `merge_gate`, post-merge
-  checklists, triggers, decisions, asks and goals, briefs, search and spend caps.
-- **New in 0.1.2:** `prs` and merge records, red-main reports with `ci_log`, lane merge notices,
-  and the 1Password `token_ref`. The live check of `token_ref` with 1Password is still open
-  ([#274](https://github.com/mgd43b/plotroom/issues/274)).
+- **Works today:** lanes, claims and overlaps, `next` and `wait`, `merge_gate`, `prs` and merge
+  records, red-main reports with `ci_log`, post-merge checklists, lane merge notices, triggers,
+  decisions, asks and goals, briefs, search and spend caps.
+- **Added since the first releases:**
+  [one worker token for many lane sessions](docs/running.md#share-one-worker-token-between-lane-sessions),
+  [tokens limited to one directory](docs/running.md#limit-a-token-to-one-directory), a
+  [read-only observer role](docs/running.md#give-a-session-read-only-access), `pr_ci` for a worker's
+  own PRs, `plotroom gate` for scripts, checklist reminders,
+  [GitHub webhook wake-ups](docs/features.md#wake-polling-from-github-webhooks) and lane sessions on a
+  [hosted daemon](docs/running.md#use-a-hosted-daemon).
 - **Not done yet:** Plotroom's own merges and branch updates run only against test fixtures, and
-  a live `MERGE` verdict on a private repository is still to come. The details are below.
+  this repository's own clerk doesn't run on Plotroom yet. The details are below.
 
 <details>
 <summary><strong>What's verified, and what's still open</strong></summary>
@@ -313,32 +319,44 @@ is at 0.9.1 and pins the 0.9.1 image.
 **Verified so far:**
 - The GitHub poller was exercised against a dedicated live test repository
   ([#29](https://github.com/mgd43b/plotroom/issues/29)).
-- A local daemon refreshed a GitHub App installation token using a mounted key
-  ([#39](https://github.com/mgd43b/plotroom/issues/39)).
 - The local daemon, an isolated Docker Compose run and the available integrated CI checks passed
   ([#46](https://github.com/mgd43b/plotroom/issues/46)).
 - CI exercises the Helm chart on disposable kind clusters, where Claude Code and Codex
   connections have also been verified ([#123](https://github.com/mgd43b/plotroom/issues/123)).
+- On kind, the published chart and image kept polling GitHub across a GitHub App token renewal, and
+  the Switchboard bridge carried a real Codex message in and the reply out
+  ([Epic #2](https://github.com/mgd43b/plotroom/issues/2),
+  [the record](_bmad-output/initiative-orchestration-control-plane/tickets/epic-one-inbox/epic-one-inbox-retrospective.md#live-witnesses-on-december-10-re-evaluated)).
+- In trials on a private consumer repository:
+  - `merge_gate`, run on a copy of the trial's ledger, returned `MERGE` after a live recheck with
+    GitHub ([#405](https://github.com/mgd43b/plotroom/issues/405)).
+  - Eight Claude Code sessions shared one worker token, and each worked on its own lane
+    ([#375](https://github.com/mgd43b/plotroom/issues/375)).
+  - A hosted daemon served lane sessions over HTTPS with a publicly trusted certificate
+    ([#484](https://github.com/mgd43b/plotroom/issues/484)).
+  - GitHub webhooks opened and cleared a red-main report, each within a minute of the CI run's end
+    on a five-minute poll ([#494](https://github.com/mgd43b/plotroom/issues/494)).
+  - `token_ref` read the GitHub token from 1Password, with one approval per start
+    ([#274](https://github.com/mgd43b/plotroom/issues/274)).
 
 **Not done yet:**
 - The merge gate advises, and a person or a clerk session merges. Plotroom's own merges and
-  branch updates run only against injected test fixtures. Stale CI and the automatic branch
-  update are [#67](https://github.com/mgd43b/plotroom/issues/67).
-- A live `MERGE` verdict on a private repository is
+  branch updates run only against injected test fixtures. Checking stale CI and the automatic
+  branch update on a live test repository is [#67](https://github.com/mgd43b/plotroom/issues/67).
+- Walking a healthy pull request through every merge gate rule to `MERGE` on a private test
+  repository, then breaking each rule in turn, is
   [#278](https://github.com/mgd43b/plotroom/issues/278).
-- Hosted GitHub App refresh, hosted Switchboard bridge delivery and live deployment evidence are
-  in [Epic #2](https://github.com/mgd43b/plotroom/issues/2).
-- Running this repository's own clerk on Plotroom's tools is
-  [#110](https://github.com/mgd43b/plotroom/issues/110), and the live pilot for coordinating
-  Plotroom's own development is deferred.
-- Fuller setup and client documentation from the 0.1.1 trial is
-  [#283](https://github.com/mgd43b/plotroom/issues/283).
+- This repository still merges through a hand-run clerk. Running that clerk on Plotroom's tools for
+  a working day is [#110](https://github.com/mgd43b/plotroom/issues/110).
+- The setup documentation is written. Having someone connect a Claude Code worker and a Codex
+  worker by following only those docs is [#283](https://github.com/mgd43b/plotroom/issues/283).
 
 </details>
 
-[GitHub release]: https://github.com/mgd43b/plotroom/releases/tag/v0.1.2
-[PyPI package]: https://pypi.org/project/plotroom/0.1.2/
-[GHCR image]: https://github.com/users/mgd43b/packages/container/plotroom/1673301697
+[GitHub release]: https://github.com/mgd43b/plotroom/releases/latest
+[PyPI package]: https://pypi.org/project/plotroom/
+[GHCR image]: https://github.com/mgd43b/plotroom/pkgs/container/plotroom
+[Helm OCI chart]: https://github.com/mgd43b/plotroom/pkgs/container/charts%2Fplotroom
 
 <a id="track-openrouter-spend"></a>
 
