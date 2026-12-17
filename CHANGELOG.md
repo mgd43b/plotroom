@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0 (2026-12-17)
+
+## What's Changed
+* docs: bring the README's status up to date by @mgd43b in https://github.com/mgd43b/plotroom/pull/496
+* feat: archive a merged lane and settle its open steps by @mgd43b in https://github.com/mgd43b/plotroom/pull/500
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.9.2...v0.10.0
+
 ## 0.9.2 (2026-12-12)
 
 ## What's Changed
