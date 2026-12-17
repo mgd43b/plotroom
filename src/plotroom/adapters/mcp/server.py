@@ -747,7 +747,7 @@ def build_app(
     async def lane_archive_preview(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request], lanes: list[str]
     ) -> dict[str, Any]:
-        """Orchestrator only. List each lane's open steps or refusal without writing."""
+        """Orchestrator only. Preview open steps or refusals for 1 to 200 lane IDs."""
         try:
             caller = board_access(ctx)
             if caller.ledger is None:

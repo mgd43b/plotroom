@@ -82,6 +82,7 @@ from plotroom.ports.session_reader import SessionEvent
 from plotroom.ports.store import Board, Store, Transaction
 from plotroom.ports.work_items import WorkItem, WorkItemSource
 
+_MAX_ARCHIVE_PREVIEW = 200
 _WAITING_FOR_GITHUB = "waiting for the first GitHub poll"
 # A refusal the poller has not re-observed for this long no longer shows in the snapshot.
 REFUSAL_WINDOW = timedelta(minutes=15)
@@ -454,6 +455,8 @@ class Ledger:
             raise LedgerError("forbidden", "only the orchestrator may preview settlement")
         if not isinstance(lanes, list) or not lanes:  # pyright: ignore[reportUnnecessaryIsInstance]
             raise LedgerError("invalid", "lanes must be a non-empty list of lane IDs")
+        if len(lanes) > _MAX_ARCHIVE_PREVIEW:
+            raise LedgerError("invalid", f"preview accepts at most {_MAX_ARCHIVE_PREVIEW} lane IDs")
         for lane in lanes:
             if not isinstance(lane, str) or not lane.strip():  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise LedgerError("invalid", "each lane must be a non-empty string")
@@ -463,15 +466,15 @@ class Ledger:
             uow = UnitOfWork(tx, self._catalog.events, self._clock, role=role)
             repository = self.github_repository
             open_pulls = await uow.open_pulls(repository) if repository is not None else ()
-            rows: list[dict[str, Any]] = []
-            for lane in targets:
+            rows: dict[str, dict[str, Any]] = {}
+            for lane in dict.fromkeys(targets):
                 try:
                     _, steps = await settlement_candidates(uow, lane, repository, open_pulls)
                 except LedgerError as exc:
-                    rows.append({"lane": lane, "error": {"code": exc.code, "message": exc.message}})
+                    rows[lane] = {"lane": lane, "error": {"code": exc.code, "message": exc.message}}
                 else:
-                    rows.append({"lane": lane, "steps": [step.render() for step in steps]})
-            return rows
+                    rows[lane] = {"lane": lane, "steps": [step.render() for step in steps]}
+            return [rows[lane] for lane in targets]
 
         return await self._writer.enqueue(preview, notify=False)
 

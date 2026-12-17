@@ -25,7 +25,7 @@ from plotroom.core.checklists import (
     propose_lane_archive,
     step_selector,
 )
-from plotroom.core.events import FieldSpec, LedgerError, NewEvent, format_time
+from plotroom.core.events import Event, FieldSpec, LedgerError, NewEvent, format_time
 from plotroom.core.issue_refs import issue_key
 from plotroom.core.lane_binding import overlapping_keys
 from plotroom.core.merge_lane import branch_belongs_to, owning_lane
@@ -648,11 +648,22 @@ async def _archive(uow: UnitOfWork, lane: Lane, workers: frozenset[str]) -> dict
 
 async def _observed_lane_merge(uow: UnitOfWork, lane: Lane, repository: str) -> bool:
     """The lane must have held this PR before a possibly delayed merge poll."""
-    from plotroom.core.github import PR_MERGED, PR_OPENED, PR_REOPENED
+    from plotroom.core.github import PR_MERGED
+
+    # A backfill can record an older PR after the lane's actual merge.
+    before = None
+    while merged := await uow.latest_lane_event(lane.id, PR_MERGED, before=before):
+        if await _held_merged_pull(uow, lane, repository, merged):
+            return True
+        before = merged.seq
+    return False
+
+
+async def _held_merged_pull(uow: UnitOfWork, lane: Lane, repository: str, merged: Event) -> bool:
+    from plotroom.core.github import PR_OPENED, PR_REOPENED
 
     branch = {"repository": repository, "head_repository": repository, "branch": lane.branch}
-    merged = await uow.latest_event(PR_MERGED, fields=branch)
-    if merged is None or merged.lane_id != lane.id:
+    if any(merged.fields.get(key) != value for key, value in branch.items()):
         return False
     pull = await uow.pull_request(repository, merged.fields["number"])
     if (
@@ -674,7 +685,6 @@ async def _observed_lane_merge(uow: UnitOfWork, lane: Lane, repository: str) -> 
         fields={
             "args.lane": lane.id,
             "args.pr": pull.number,
-            "args.head_sha": pull.head_sha,
             "result.branch": lane.branch,
         },
     )

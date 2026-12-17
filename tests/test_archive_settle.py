@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -214,6 +215,30 @@ async def test_bad_input_and_other_roles_leave_no_trace(tmp_path: Path) -> None:
         assert contents(tmp_path) == before
 
 
+async def test_preview_bounds_the_batch_and_checks_each_lane_once(tmp_path: Path) -> None:
+    from plotroom.core.lanes import settlement_candidates
+
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await prepare(ledger, STEPS)
+        await pull(ledger, 1)
+        with patch(
+            "plotroom.core.ledger.settlement_candidates",
+            new_callable=AsyncMock,
+            wraps=settlement_candidates,
+        ) as check:
+            targets = [LANE, "missing"] * 100
+            rows = await ledger.lane_archive_preview(ROLE, targets)
+            assert [row["lane"] for row in rows] == targets
+            assert check.await_count == 2
+
+
+async def test_oversized_preview_is_invalid(tmp_path: Path) -> None:
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        with pytest.raises(LedgerError, match="200") as exc:
+            await ledger.lane_archive_preview(ROLE, [LANE] * 201)
+        assert exc.value.code == "invalid"
+
+
 async def test_eligibility_rechecked_in_writer(tmp_path: Path) -> None:
     async with open_ledger(tmp_path, FixedClock()) as ledger:
         await prepare(ledger, STEPS)
@@ -286,7 +311,9 @@ async def test_live_merge_on_a_reused_branch_does_not_prove_a_new_lane_merged(
         await refused(ledger, LANE, "conflict")
 
 
-@pytest.mark.parametrize("evidence", ["opened", "reopened", "ready", "invalidated", "dropped"])
+@pytest.mark.parametrize(
+    "evidence", ["opened", "reopened", "ready", "pushed", "backfilled", "invalidated", "dropped"]
+)
 async def test_follow_up_merge_without_controller_or_merge_sha(
     tmp_path: Path, evidence: str
 ) -> None:
@@ -294,7 +321,7 @@ async def test_follow_up_merge_without_controller_or_merge_sha(
         await prepare(ledger, STEPS)
         await pull(ledger, 1)
         destination = replace(observed("other", 2, "open"), branch="branch-2")
-        if evidence in {"reopened", "ready"}:
+        if evidence in {"reopened", "ready", "pushed"}:
             await poll(ledger, destination)  # before the destination existed
         await start_destination(ledger)
         incoming = await move(ledger, LANE, DESTINATION, 1)
@@ -318,7 +345,7 @@ async def test_follow_up_merge_without_controller_or_merge_sha(
             )
         if evidence == "reopened":
             await poll(ledger, replace(destination, state="closed"))
-        if evidence == "ready":
+        if evidence in {"ready", "pushed"}:
             await ledger.execute(
                 "worker:relay",
                 "lane_ready",
@@ -327,7 +354,13 @@ async def test_follow_up_merge_without_controller_or_merge_sha(
             )
         else:
             await poll(ledger, destination)
+        if evidence == "pushed":
+            destination = replace(destination, head_sha="c" * 40)
+            await poll(ledger, destination)
         await poll(ledger, replace(destination, state="merged"))
+        if evidence == "backfilled":
+            # A first sighting of a different, already merged PR on this branch.
+            await poll(ledger, replace(destination, number=4, state="merged"))
         if evidence == "dropped":
             before = contents(tmp_path)
             await refused(ledger, DESTINATION, "conflict")

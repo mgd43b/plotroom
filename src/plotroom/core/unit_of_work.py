@@ -145,6 +145,11 @@ class UnitOfWork:
     ) -> Event | None:
         return await self._tx.latest_event(kind, fields=fields, after=after)
 
+    async def latest_lane_event(
+        self, lane: str, kind: str, *, before: int | None = None
+    ) -> Event | None:
+        return await self._tx.latest_lane_event(lane, kind, before=before)
+
     async def latest_run_report(self, run_id: str) -> Event | None:
         return await self._tx.latest_run_report(run_id)
 
@@ -415,7 +420,7 @@ class UnitOfWork:
         current = await self.find_lane(lane)
         if current is None or current.state != "archived":
             return {}
-        receipt = await self.latest_event("core.lane_archive_settle", fields={"args.lane": lane})
+        receipt = await self.latest_lane_event(lane, "core.lane_archive_settle")
         if receipt is None:
             return {}
         return {

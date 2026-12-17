@@ -66,6 +66,8 @@ The preview shares a single read of projected open PRs across all requested lane
 
 ## Plan Change Log
 
+PR review added a limit of 200 IDs per preview to bound the time spent on the writer while accommodating 130 lanes in one read. Duplicate IDs reuse one check. A lane can have multiple merge events, so follow-up eligibility walks them newest first using the existing lane index. READY establishes PR ownership even when a push changes the final head. The merge event must still match the stored final head. All four new regression cases failed on the first PR head and passed after these changes.
+
 ## Review Triage Log
 
 Two high, three medium, two low, zero false and zero unverified findings, including duplicate reports.
@@ -86,7 +88,7 @@ Keep the authoritative record in the existing command event. Its `settled` list 
 
 ## Verification
 
-All 3,534 tests passed on Python 3.14, including 73 focused tests. Seven isolated mutations each failed the corresponding regression test, covering reason and evidence validation, open PR and merge checks, recorded role, reminder cleanup and previous ownership. Static checks passed.
+After PR review all 3,538 tests passed on Python 3.14, including 77 focused tests. Seven isolated mutations each failed the corresponding regression test, covering reason and evidence validation, open PR and merge checks, recorded role, reminder cleanup and previous ownership. Static checks passed.
 
 - `uv run python -m pytest tests/test_archive_settle.py tests/test_transport_contract.py tests/test_docs_setup.py tests/test_epic6_e2e.py`
 - `uv run ruff check src tests`, `uv run ruff format --check src tests`, `uv run pyright`, `uv run python tests/depcheck.py`

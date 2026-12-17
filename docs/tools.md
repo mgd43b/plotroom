@@ -276,8 +276,10 @@ checklist, the ledger must show the merged PR on this lane and an earlier openin
 or matching `lane_ready` for that PR on the same lane. A branch name alone cannot establish
 ownership. An unresolved `checklist_dropped` item blocks settlement.
 
-Call `lane_archive_preview(lanes=["release", "docs"])` to inspect one or more lanes without
-writing anything. Each entry in `lanes` contains the lane ID and either an `error` or its
+Call `lane_archive_preview(lanes=["release", "docs"])` to inspect 1 to 200 lane IDs without
+writing anything. The limit bounds time on the ledger writer. Duplicate IDs count toward the
+limit and are checked once. Results follow input order, including repeats. Each entry in
+`lanes` contains the lane ID and either an `error` or its
 open `steps`. Preview does not reserve the list. Settlement includes any new steps added
 before the write. For example, if step 2 has supporting evidence, use
 

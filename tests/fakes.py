@@ -715,6 +715,19 @@ class _MemoryTransaction:
                 return copy.deepcopy(event)
         return None
 
+    async def latest_lane_event(
+        self, lane: str, kind: str, *, before: int | None = None
+    ) -> StoredEvent | None:
+        self._live()
+        for event in reversed(self.events):
+            if (
+                event.lane_id == lane
+                and event.kind == kind
+                and (before is None or event.seq < before)
+            ):
+                return copy.deepcopy(event)
+        return None
+
     async def latest_run_report(self, run_id: str) -> StoredEvent | None:
         return await self.latest_event("run.status", fields={"run_id": run_id})
 

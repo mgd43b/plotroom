@@ -136,6 +136,7 @@ def test_archive_settlement_guide() -> None:
     guide = (ROOT / "docs/tools.md").read_text()
     for phrase in (
         "lane_archive_preview(",
+        "1 to 200 lane IDs",
         "lane_archive_settle(",
         'evidence={"',
         "core.lane_archive_settle",
