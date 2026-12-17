@@ -130,3 +130,17 @@ def test_each_setup_document_covers_webhook_delivery_and_continued_polling() -> 
         text = (ROOT / name).read_text()
         assert "/webhooks/github" in text, name
         assert "interval polling" in text.lower(), name
+
+
+def test_archive_settlement_guide() -> None:
+    guide = (ROOT / "docs/tools.md").read_text()
+    for phrase in (
+        "lane_archive_preview(",
+        "lane_archive_settle(",
+        'evidence={"',
+        "core.lane_archive_settle",
+        "completion_ref",
+        "follow_up_id",
+    ):
+        assert phrase in guide
+    assert "tools.md#settle-obsolete-steps" in (ROOT / "docs/features.md").read_text()

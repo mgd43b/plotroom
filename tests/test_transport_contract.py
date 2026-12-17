@@ -63,7 +63,9 @@ TOOL_NAMES = {
     "lane_update",
     "lane_branch",
     "lane_ready",
+    "lane_archive_preview",
     "lane_archive",
+    "lane_archive_settle",
     "checklist_done",
     "checklist_import",
     "checklist_move",
@@ -103,6 +105,7 @@ WRITER_TOOLS = {
     "lane_branch",
     "lane_ready",
     "lane_archive",
+    "lane_archive_settle",
     "checklist_done",
     "checklist_import",
     "checklist_move",
@@ -459,6 +462,12 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
                 assert schema["properties"]["directory"]["type"] == "string"
             if tool["name"] in WRITER_TOOLS:
                 assert "request_id" in tool["inputSchema"]["required"]
+            if tool["name"] == "lane_archive_preview":
+                assert set(tool["inputSchema"]["properties"]) == {"lanes"}
+                assert tool["inputSchema"]["required"] == ["lanes"]
+            if tool["name"] == "lane_archive_settle":
+                assert set(tool["inputSchema"]["required"]) == {"lane", "reason", "request_id"}
+                assert "evidence" in tool["inputSchema"]["properties"]
             if tool["name"] == "checklist_move":
                 schema = tool["inputSchema"]
                 assert set(schema["required"]) == {"lane", "destination", "request_id"}
@@ -652,6 +661,9 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
         await call("checklist_done", lane="lane", step="fixture", error="conflict")
         await call("checklist_done", lane="lane", follow_up_id="missing", error="not_found")
         await call("checklist_move", lane="lane", destination="lane", step_id=1, error="conflict")
+        preview = await call("lane_archive_preview", lanes=["lane", "missing"])
+        assert [row["error"]["code"] for row in preview["lanes"]] == ["conflict", "not_found"]
+        await call("lane_archive_settle", lane="lane", reason="obsolete", error="conflict")
         local_only = "forbidden" if transport == "http" else None
         rows = [{"step": "Verify artifact", "owner": "fixture", "ref": "fixture:ledger"}]
         checklist = await call("checklist_import", lane="lane", rows=rows, error=local_only)
@@ -839,6 +851,8 @@ async def test_every_registered_tool(endpoint: SearchEndpoint, transport: str, e
             "lane_branch": {"lane": "fixture", "branch": "fixture-2"},
             "lane_ready": {"lane": "fixture", "pr": 1, "head_sha": "a" * 40},
             "lane_archive": {"lane": "fixture"},
+            "lane_archive_preview": {"lanes": ["fixture"]},
+            "lane_archive_settle": {"lane": "fixture", "reason": "obsolete"},
             "checklist_done": {"lane": "fixture", "step": "fixture"},
             "checklist_import": {"lane": "fixture", "rows": []},
             "checklist_move": {"lane": "fixture", "destination": "other", "step_id": 1},

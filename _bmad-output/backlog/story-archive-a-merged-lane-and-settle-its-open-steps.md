@@ -11,7 +11,7 @@ hitl: false
 risk: medium
 tracker_id: "499"
 remote: "https://github.com/mgd43b/plotroom/issues/499"
-tracker_status: in-progress
+tracker_status: review
 ---
 
 # Archive a merged lane and settle its open steps

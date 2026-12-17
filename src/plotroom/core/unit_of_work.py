@@ -140,7 +140,7 @@ class UnitOfWork:
         self,
         kind: str,
         *,
-        fields: Mapping[str, str | bool] | None = None,
+        fields: Mapping[str, str | int | bool] | None = None,
         after: int = 0,
     ) -> Event | None:
         return await self._tx.latest_event(kind, fields=fields, after=after)
@@ -410,8 +410,34 @@ class UnitOfWork:
         await self._tx.save_lane(lane)
         self.all_merge_pulls = True
 
+    async def _settlements(self, lane: str) -> dict[int | str, dict[str, str]]:
+        """Only the archive receipt can establish settlement. Completion refs are free text."""
+        current = await self.find_lane(lane)
+        if current is None or current.state != "archived":
+            return {}
+        receipt = await self.latest_event("core.lane_archive_settle", fields={"args.lane": lane})
+        if receipt is None:
+            return {}
+        return {
+            row.get("step_id") or row["follow_up_id"]: {
+                key: row[key] for key in ("role", "reason", "evidence") if key in row
+            }
+            for row in receipt.fields["result"]["settled"]
+        }
+
     async def find_checklist(self, lane: str) -> Checklist | None:
-        return await self._tx.find_checklist(lane)
+        checklist = await self._tx.find_checklist(lane)
+        if (
+            checklist is None
+            or checklist.state != "active"
+            or not (settled := await self._settlements(lane))
+        ):
+            return checklist
+        steps = tuple(
+            replace(step, settlement=settled.get(index))
+            for index, step in enumerate(checklist.steps, 1)
+        )
+        return replace(checklist, steps=steps)
 
     async def save_checklist(self, checklist: Checklist) -> None:
         await self._tx.save_checklist(checklist)
@@ -422,10 +448,16 @@ class UnitOfWork:
         return await self._tx.set_checklist_step_completion(lane, version, step, completion_ref)
 
     async def follow_up_steps(self, lane: str) -> tuple[FollowUpStep, ...]:
-        return await self._tx.follow_up_steps(lane)
+        steps = await self._tx.follow_up_steps(lane)
+        if not steps or not (settled := await self._settlements(lane)):
+            return steps
+        return tuple(replace(step, settlement=settled.get(step.id)) for step in steps)
 
     async def find_follow_up_step(self, lane: str, step_id: str) -> FollowUpStep | None:
-        return await self._tx.find_follow_up_step(lane, step_id)
+        step = await self._tx.find_follow_up_step(lane, step_id)
+        if step is None:
+            return None
+        return replace(step, settlement=(await self._settlements(lane)).get(step_id))
 
     async def insert_follow_up_step(self, step: FollowUpStep) -> None:
         await self._tx.insert_follow_up_step(step)

@@ -699,7 +699,7 @@ class _MemoryTransaction:
         self,
         kind: str,
         *,
-        fields: Mapping[str, str | bool] | None = None,
+        fields: Mapping[str, str | int | bool] | None = None,
         after: int = 0,
     ) -> StoredEvent | None:
         self._live()

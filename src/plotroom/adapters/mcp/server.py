@@ -744,6 +744,37 @@ def build_app(
         return await execute_command(ctx, "lane_archive", request_id, {"lane": lane})
 
     @server.tool()
+    async def lane_archive_preview(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request], lanes: list[str]
+    ) -> dict[str, Any]:
+        """Orchestrator only. List each lane's open steps or refusal without writing."""
+        try:
+            caller = board_access(ctx)
+            if caller.ledger is None:
+                return err("unavailable", "the project ledger is unavailable")
+            rows = await caller.ledger.lane_archive_preview(caller.identity.role, lanes)
+        except LedgerError as exc:
+            return err(exc.code, exc.message)
+        return ok({"lanes": rows})
+
+    @server.tool()
+    async def lane_archive_settle(  # pyright: ignore[reportUnusedFunction]
+        ctx: Context[Any, Request],
+        lane: str,
+        reason: str,
+        request_id: str,
+        evidence: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Orchestrator only. Archive one merged lane and settle all open steps as obsolete.
+
+        Key optional evidence by the step_id as a string or the follow_up_id from preview.
+        """
+        args: dict[str, Any] = {"lane": lane, "reason": reason}
+        if evidence is not None:
+            args["evidence"] = evidence
+        return await execute_command(ctx, "lane_archive_settle", request_id, args)
+
+    @server.tool()
     async def deploy_report(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
         lane: str,

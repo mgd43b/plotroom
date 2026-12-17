@@ -157,3 +157,56 @@ async def test_merged_ready_checklist_guards_archive_and_proposes_it_when_empty(
         assert proposal == await call("next", item=proposal["id"])
         assert (await call("lane_archive", request_id="archive", lane=lane))["state"] == "archived"
         await call("next", item=proposal["id"], error="not_found")
+
+
+async def test_settlement_records_evidence_and_replays_over_mcp(
+    epic6: LocalPlotroom, transport: str
+) -> None:
+    lane = "alpha-lane"
+    step = {"step": "Verify rollout", "owner": "alpha", "ref": "release"}
+    async with (
+        hang_guard(),
+        epic6.serve() as (endpoint, ledger),
+        tools(endpoint, transport) as call,
+        tools(endpoint, transport, token=endpoint.worker) as worker,
+    ):
+        await call(
+            "lane_start",
+            request_id="start",
+            lane=lane,
+            worker="alpha",
+            branch="branch-1",
+            work_items=[],
+        )
+        await observe_pull(ledger, 1, "open")
+        await worker(
+            "lane_ready",
+            request_id="ready",
+            lane=lane,
+            pr=1,
+            head_sha=f"{1:040x}",
+            checklist=[step],
+        )
+        await observe_pull(ledger, 1, "merged")
+        args = {
+            "lane": lane,
+            "reason": "Rollout superseded",
+            "request_id": "settle",
+            "evidence": {"1": "release/2"},
+        }
+        await worker("lane_archive_preview", lanes=[lane], error="forbidden")
+        await worker("lane_archive_settle", **args, error="forbidden")
+        [preview] = (await call("lane_archive_preview", lanes=[lane]))["lanes"]
+        assert preview == {"lane": lane, "steps": [{"step_id": 1, **step}]}
+        result = await call("lane_archive_settle", **args)
+        assert result["state"] == "archived"
+        assert result["settled"] == [
+            {
+                **step,
+                "step_id": 1,
+                "role": "orchestrator",
+                "reason": args["reason"],
+                "evidence": "release/2",
+            }
+        ]
+        assert await call("lane_archive_settle", **args) == result

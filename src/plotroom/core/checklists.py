@@ -30,6 +30,7 @@ class ChecklistStep:
     owner: str
     ref: str
     completion_ref: str | None = None
+    settlement: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class FollowUpStep:
     owner: str
     ref: str
     completion_ref: str | None = None
+    settlement: dict[str, str] | None = None
 
     def render(self) -> dict[str, Any]:
         return {
@@ -49,6 +51,7 @@ class FollowUpStep:
             "owner": self.owner,
             "ref": self.ref,
             "completion_ref": self.completion_ref,
+            **({"settlement": self.settlement} if self.settlement else {}),
         }
 
 
@@ -78,20 +81,26 @@ class Checklist:
     merged_at: str | None = None
 
     def open_steps(self) -> tuple[ChecklistStep, ...]:
-        return tuple(step for step in self.steps if step.completion_ref is None)
+        return tuple(
+            step for step in self.steps if step.completion_ref is None and step.settlement is None
+        )
 
     @property
     def finished(self) -> bool:
-        """The lane's PR merged (the checklist is active) and no step is open: the lane's work
-        is done, and it no longer holds its work items."""
-        return self.state == "active" and not self.open_steps()
+        """The PR merged and every step was completed or moved. Settlement is separate."""
+        return self.state == "active" and all(
+            step.completion_ref is not None for step in self.steps
+        )
 
     def step_id(self, step: ChecklistStep) -> int:
         """A step's id: its 1-based position in the declared checklist."""
         return self.steps.index(step) + 1
 
     def render_step(self, step: ChecklistStep) -> dict[str, Any]:
-        return {"id": self.step_id(step), **asdict(step)}
+        fields = asdict(step)
+        if step.settlement is None:
+            del fields["settlement"]
+        return {"id": self.step_id(step), **fields}
 
     def render(self) -> dict[str, Any]:
         return {
@@ -328,8 +337,4 @@ async def complete_checklist_step(
                 lane_id=lane,
             )
         )
-    return {
-        "changed": True,
-        "id": checklist.step_id(step),
-        **asdict(replace(step, completion_ref=ref)),
-    }
+    return {"changed": True, **checklist.render_step(step), "completion_ref": ref}

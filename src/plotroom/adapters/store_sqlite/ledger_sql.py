@@ -192,7 +192,7 @@ class SqliteTransaction:
         self,
         kind: str,
         *,
-        fields: Mapping[str, str | bool] | None = None,
+        fields: Mapping[str, str | int | bool] | None = None,
         after: int = 0,
     ) -> Event | None:
         result = await self._live().execute(

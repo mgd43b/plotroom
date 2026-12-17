@@ -43,7 +43,7 @@ class Transaction(Protocol):
         self,
         kind: str,
         *,
-        fields: Mapping[str, str | bool] | None = None,
+        fields: Mapping[str, str | int | bool] | None = None,
         after: int = 0,
     ) -> Event | None:
         """Find the latest event matching field values. Dots traverse nested objects."""

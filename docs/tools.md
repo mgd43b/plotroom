@@ -4,7 +4,9 @@ The main tools, grouped by the job they do. Back to the [README](../README.md).
 
 **Coordinate the work.** The orchestrator gives each worker a lane (a branch and its work items)
 with `lane_start`. A worker may hold several lanes when no branch could match two of them, and
-`lane_archive` ends one. A lane holds its work items until it is archived, or until it is finished:
+`lane_archive` ends one. For obsolete work on a merged lane, the orchestrator can use
+[`lane_archive_preview` and `lane_archive_settle`](#settle-obsolete-steps).
+A lane holds its work items until it is archived, or until it is finished:
 its PR has merged and its checklist (even an empty one) has no open steps. A finished lane's items
 can go to a new lane, while the finished lane stays on the board, with its archive proposal, until
 it is archived; until then the `idle_worker` item still counts them as assigned. A lane whose PR
@@ -209,7 +211,7 @@ head the poll has not seen yet when a fresh read of GitHub confirms it. While th
 pending, a new head that only merges the default branch into the old one (an update-behind merge)
 keeps it; any other head change drops it and gives the orchestrator a `checklist_dropped` item with
 the steps ([post-merge checklists](features.md#post-merge-checklists)). After the checklist's
-head merges, the lane stays open until each step is recorded with `checklist_done`, which
+head merges, record completed work with `checklist_done`, which
 confirms a merge the poll has not seen yet with a fresh read of GitHub. A `trigger`
 fires once or every time a condition comes true, such as a PR merging, main going green with its
 images built, or a checklist emptying. It can message a worker, notify the orchestrator, mark a
@@ -224,7 +226,8 @@ owners. `ack` snoozes a reminder until at least 24 hours after publication. The 
 call `checklist_move(lane, destination, request_id, step_id=...)` with a native step ID or use
 `step` for exact text. The destination lane's named snapshot lists the resulting
 `follow_up_steps`. Use `checklist_done(lane, request_id, follow_up_id=...)` to complete one.
-Open follow-up steps block archiving and are eligible for reminders 24 hours after the move.
+Open follow-up steps block `lane_archive` and are eligible for reminders 24 hours after the move.
+For obsolete work, see [Settle obsolete steps](#settle-obsolete-steps).
 
 **Keep your word, exactly.** `decide` records a decision word for word, with where you said it
 and the tickets it governs, and `decisions` lists them. `ask` tracks a question tied to a GitHub
@@ -261,3 +264,41 @@ Every token is bound to one project and one role: `orchestrator`, `observer`, `c
 the caller's role, and anything not allowed is refused with `forbidden`. The observer can call
 `snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
 `merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.
+
+## Settle obsolete steps
+
+Use `checklist_done` for work someone performed and `lane_archive` when no steps remain.
+If the remaining work has become obsolete, only the orchestrator can preview and settle it.
+Both tools use the project ledger without contacting GitHub. The lane must have a confirmed
+merge, at least one open step and no open PR, including a newer PR on the same branch.
+An active checklist confirms its merge. For a lane with only moved-in steps and no current
+checklist, the ledger must show the merged PR on this lane and an earlier opening, reopening
+or matching `lane_ready` for that PR on the same lane. A branch name alone cannot establish
+ownership. An unresolved `checklist_dropped` item blocks settlement.
+
+Call `lane_archive_preview(lanes=["release", "docs"])` to inspect one or more lanes without
+writing anything. Each entry in `lanes` contains the lane ID and either an `error` or its
+open `steps`. Preview does not reserve the list. Settlement includes any new steps added
+before the write. For example, if step 2 has supporting evidence, use
+
+```text
+lane_archive_settle(
+    lane="release",
+    reason="The replacement release retired this rollout",
+    request_id="retire-release-42",
+    evidence={"2": "release-notes/42"}
+)
+```
+
+This rechecks the lane and settles **all** its open steps in one transaction. The reason
+must be nonblank. Evidence is optional for any step. Key each entry by the `step_id` as a
+string or the exact `follow_up_id` from preview. A blank value or a key for a closed or
+unknown step rejects the whole call. Use a separate request ID per lane and reuse it to
+recover the original result on retry.
+
+The lane leaves the board and releases its claims. Plotroom clears the lane's archive proposal,
+merge notices and checklist reminders from the board. Worker messages already queued for
+delivery may still arrive. The `core.lane_archive_settle` event preserves the result's
+`settled` list with each step's ID, text, owner, original ref, calling role, reason and any
+evidence. A settled step keeps a null `completion_ref`. Earlier completions and moves keep
+their refs, and settlement never fires `checklist_empty`.
