@@ -71,6 +71,11 @@ LATEST_EVENT = text("""
       )
     ORDER BY seq DESC LIMIT 1
 """)
+LATEST_LANE_EVENT = text("""
+    SELECT * FROM events WHERE lane_id = :lane AND kind = :kind
+      AND seq <= coalesce(:before - 1, 9223372036854775807)
+    ORDER BY seq DESC LIMIT 1
+""")
 LATEST_RUN_REPORT = text("""
     SELECT * FROM events
     WHERE kind = 'run.status' AND json_extract(fields, '$.run_id') = :run_id
@@ -192,12 +197,21 @@ class SqliteTransaction:
         self,
         kind: str,
         *,
-        fields: Mapping[str, str | bool] | None = None,
+        fields: Mapping[str, str | int | bool] | None = None,
         after: int = 0,
     ) -> Event | None:
         result = await self._live().execute(
             LATEST_EVENT,
             {"kind": kind, "after": after, "fields": json.dumps(fields or {})},
+        )
+        row = result.first()
+        return None if row is None else event_from_row(row)
+
+    async def latest_lane_event(
+        self, lane: str, kind: str, *, before: int | None = None
+    ) -> Event | None:
+        result = await self._live().execute(
+            LATEST_LANE_EVENT, {"lane": lane, "kind": kind, "before": before}
         )
         row = result.first()
         return None if row is None else event_from_row(row)

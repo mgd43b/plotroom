@@ -48,7 +48,12 @@ from plotroom.core.github import (
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.intake import record_claude
 from plotroom.core.lane_binding import SessionCheckout, SessionScope, session_scope
-from plotroom.core.lanes import HeadNotProjected, MergeNotProjected, ProjectionRefusal
+from plotroom.core.lanes import (
+    HeadNotProjected,
+    MergeNotProjected,
+    ProjectionRefusal,
+    settlement_candidates,
+)
 from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import (
@@ -77,6 +82,7 @@ from plotroom.ports.session_reader import SessionEvent
 from plotroom.ports.store import Board, Store, Transaction
 from plotroom.ports.work_items import WorkItem, WorkItemSource
 
+_MAX_ARCHIVE_PREVIEW = 200
 _WAITING_FOR_GITHUB = "waiting for the first GitHub poll"
 # A refusal the poller has not re-observed for this long no longer shows in the snapshot.
 REFUSAL_WINDOW = timedelta(minutes=15)
@@ -442,6 +448,35 @@ class Ledger:
             await save_pull_backfill(uow, repository, None, format_time(uow.now()))
 
         await self.run("system", clear)
+
+    async def lane_archive_preview(self, role: str, lanes: list[str]) -> list[dict[str, Any]]:
+        """Inspect a consistent snapshot without running command receipts or triggers."""
+        if _check_role(role) != "orchestrator":
+            raise LedgerError("forbidden", "only the orchestrator may preview settlement")
+        if not isinstance(lanes, list) or not lanes:  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise LedgerError("invalid", "lanes must be a non-empty list of lane IDs")
+        if len(lanes) > _MAX_ARCHIVE_PREVIEW:
+            raise LedgerError("invalid", f"preview accepts at most {_MAX_ARCHIVE_PREVIEW} lane IDs")
+        for lane in lanes:
+            if not isinstance(lane, str) or not lane.strip():  # pyright: ignore[reportUnnecessaryIsInstance]
+                raise LedgerError("invalid", "each lane must be a non-empty string")
+        targets = tuple(lanes)
+
+        async def preview(tx: Transaction) -> list[dict[str, Any]]:
+            uow = UnitOfWork(tx, self._catalog.events, self._clock, role=role)
+            repository = self.github_repository
+            open_pulls = await uow.open_pulls(repository) if repository is not None else ()
+            rows: dict[str, dict[str, Any]] = {}
+            for lane in dict.fromkeys(targets):
+                try:
+                    _, steps = await settlement_candidates(uow, lane, repository, open_pulls)
+                except LedgerError as exc:
+                    rows[lane] = {"lane": lane, "error": {"code": exc.code, "message": exc.message}}
+                else:
+                    rows[lane] = {"lane": lane, "steps": [step.render() for step in steps]}
+            return [rows[lane] for lane in targets]
+
+        return await self._writer.enqueue(preview, notify=False)
 
     async def _confirmed_head_merges(
         self, repository: str, pulls: tuple[ObservedPull, ...], *, superseded: str | None = None

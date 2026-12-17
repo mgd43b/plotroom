@@ -9,9 +9,11 @@ from typing import TYPE_CHECKING, Any
 from plotroom.core.checklists import (
     ARCHIVE_PROPOSAL,
     CHECKLIST_DROPPED,
+    CHECKLIST_REMINDER,
     Checklist,
     FollowUpStep,
     HeadMove,
+    ReminderStep,
     activate_checklist,
     carried_forward,
     complete_checklist_step,
@@ -23,7 +25,7 @@ from plotroom.core.checklists import (
     propose_lane_archive,
     step_selector,
 )
-from plotroom.core.events import FieldSpec, LedgerError, NewEvent, format_time
+from plotroom.core.events import Event, FieldSpec, LedgerError, NewEvent, format_time
 from plotroom.core.issue_refs import issue_key
 from plotroom.core.lane_binding import overlapping_keys
 from plotroom.core.merge_lane import branch_belongs_to, owning_lane
@@ -627,14 +629,127 @@ async def archive_lane(
     if names := ", ".join(repr(step.step) for step in follow_ups if step.completion_ref is None):
         raise LedgerError("conflict", f"the lane has open follow-up steps: {names}")
     await invalidate_checklist(uow, checklist)
+    return await _archive(uow, lane, workers)
+
+
+async def _archive(uow: UnitOfWork, lane: Lane, workers: frozenset[str]) -> dict[str, Any]:
     result = await _save(uow, replace(lane, state="archived", waiting_on=None))
     await uow.retire_stale_outbox()
     await uow.delete_claims(lane.id)
     await uow.clear_item(ARCHIVE_PROPOSAL, lane.id)
     await uow.clear_item(CHECKLIST_DROPPED, lane.id)
+    for item in await uow.active_items(CHECKLIST_REMINDER):
+        if item.context.get("lane") == lane.id:
+            await uow.clear_item(CHECKLIST_REMINDER, item.subject_ref)
     await retire_merge_notices(uow)
     await refresh_idle_workers(uow, workers)
     return result
+
+
+async def _observed_lane_merge(uow: UnitOfWork, lane: Lane, repository: str) -> bool:
+    """The lane must have held this PR before a possibly delayed merge poll."""
+    from plotroom.core.github import PR_MERGED
+
+    # A backfill can record an older PR after the lane's actual merge.
+    before = None
+    while merged := await uow.latest_lane_event(lane.id, PR_MERGED, before=before):
+        if await _held_merged_pull(uow, lane, repository, merged):
+            return True
+        before = merged.seq
+    return False
+
+
+async def _held_merged_pull(uow: UnitOfWork, lane: Lane, repository: str, merged: Event) -> bool:
+    from plotroom.core.github import PR_OPENED, PR_REOPENED
+
+    branch = {"repository": repository, "head_repository": repository, "branch": lane.branch}
+    if any(merged.fields.get(key) != value for key, value in branch.items()):
+        return False
+    pull = await uow.pull_request(repository, merged.fields["number"])
+    if (
+        pull is None
+        or not pull.complete
+        or pull.state != "merged"
+        or pull.head_repository != repository
+        or pull.branch != lane.branch
+        or pull.head_sha != merged.fields["head_sha"]
+    ):
+        return False
+    for kind in (PR_OPENED, PR_REOPENED):
+        opened = await uow.latest_event(kind, fields={**branch, "number": pull.number})
+        if opened is not None and opened.lane_id == lane.id and opened.seq < merged.seq:
+            return True
+    # The lane may have started after the open poll and explicitly claimed the PR at READY.
+    ready = await uow.latest_event(
+        "core.lane_ready",
+        fields={
+            "args.lane": lane.id,
+            "args.pr": pull.number,
+            "result.branch": lane.branch,
+        },
+    )
+    return ready is not None and ready.seq < merged.seq
+
+
+async def settlement_candidates(
+    uow: UnitOfWork, lane_id: str, repository: str | None, open_pulls: tuple[PullRequest, ...]
+) -> tuple[Lane, list[ReminderStep]]:
+    """Use the same ledger checks for preview and commit, without requesting a GitHub read."""
+    lane = await _current(uow, lane_id)
+    if repository is None:
+        raise LedgerError("conflict", "the lane has no confirmed merge")
+    for pull in open_pulls:
+        if pull.number == lane.pr or (
+            pull.head_repository == repository
+            and (pull.branch == lane.branch or branch_belongs_to(lane, pull.branch))
+        ):
+            raise LedgerError("conflict", f"the lane has an open PR #{pull.number}")
+    checklist = await uow.find_checklist(lane.id)
+    steps: list[ReminderStep] = []
+    if await uow.active_item(CHECKLIST_DROPPED, lane.id) is not None:
+        raise LedgerError("conflict", "the lane has a dropped checklist to review")
+    if checklist is not None and checklist.state != "invalidated":
+        if checklist.state != "active" or checklist.repository != repository:
+            raise LedgerError("conflict", "the lane has no confirmed checklist merge")
+        steps.extend(
+            ReminderStep(lane.id, checklist.step_id(step), step.step, step.owner, step.ref)
+            for step in checklist.open_steps()
+        )
+    elif not await _observed_lane_merge(uow, lane, repository):
+        raise LedgerError("conflict", "the lane has no confirmed merge")
+    steps.extend(
+        ReminderStep(lane.id, step.id, step.step, step.owner, step.ref)
+        for step in await uow.follow_up_steps(lane.id)
+        if step.completion_ref is None
+    )
+    if not steps:
+        raise LedgerError("conflict", "the lane has no open steps, use lane_archive")
+    return lane, steps
+
+
+async def archive_settle(
+    uow: UnitOfWork, args: dict[str, Any], *, workers: frozenset[str], repository: str | None
+) -> dict[str, Any]:
+    reason: str = args["reason"]
+    if not reason.strip():
+        raise LedgerError("invalid", "reason must be non-empty")
+    open_pulls = await uow.open_pulls(repository) if repository is not None else ()
+    lane, steps = await settlement_candidates(uow, args["lane"], repository, open_pulls)
+    evidence: dict[str, Any] = args.get("evidence", {})
+    if evidence.keys() - {str(step.id) for step in steps}:
+        raise LedgerError("invalid", "evidence keys must identify open steps on this lane")
+    if not all(isinstance(value, str) and value.strip() for value in evidence.values()):
+        raise LedgerError("invalid", "evidence must contain non-empty strings")
+    settled = [
+        {
+            **step.render(),
+            "reason": reason,
+            "role": uow.role,
+            **({"evidence": evidence[str(step.id)]} if str(step.id) in evidence else {}),
+        }
+        for step in steps
+    ]
+    return {**await _archive(uow, lane, workers), "settled": settled}
 
 
 async def checklist_done(

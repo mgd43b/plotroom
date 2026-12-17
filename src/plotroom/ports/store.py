@@ -43,10 +43,16 @@ class Transaction(Protocol):
         self,
         kind: str,
         *,
-        fields: Mapping[str, str | bool] | None = None,
+        fields: Mapping[str, str | int | bool] | None = None,
         after: int = 0,
     ) -> Event | None:
         """Find the latest event matching field values. Dots traverse nested objects."""
+        ...
+
+    async def latest_lane_event(
+        self, lane: str, kind: str, *, before: int | None = None
+    ) -> Event | None:
+        """Latest event of this kind attributed to the lane, optionally before a sequence."""
         ...
 
     async def latest_run_report(self, run_id: str) -> Event | None: ...

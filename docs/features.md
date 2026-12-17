@@ -778,6 +778,11 @@ destination lane's archive and become eligible for reminders 24 hours after the 
 proposal stays snoozed until the last follow-up closes. Reporting new work ready clears an older
 proposal.
 
+When remaining steps become obsolete, the orchestrator can
+[preview and settle them](tools.md#settle-obsolete-steps) with `lane_archive_preview` and
+`lane_archive_settle`. The latter archives one merged lane and records the reason separately
+from completed work, without firing `checklist_empty`.
+
 After the merge the lane is `active` again with no open PR. A ready lane keeps its `waiting_on`
 note while the PR is open. When Plotroom records its merge, it clears the note and records
 `core.lane_waiting_cleared` with the lane, PR number, and former note. If a head change returned

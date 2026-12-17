@@ -699,7 +699,7 @@ class _MemoryTransaction:
         self,
         kind: str,
         *,
-        fields: Mapping[str, str | bool] | None = None,
+        fields: Mapping[str, str | int | bool] | None = None,
         after: int = 0,
     ) -> StoredEvent | None:
         self._live()
@@ -711,6 +711,19 @@ class _MemoryTransaction:
                     _event_field(event.fields, key) == value
                     for key, value in (fields or {}).items()
                 )
+            ):
+                return copy.deepcopy(event)
+        return None
+
+    async def latest_lane_event(
+        self, lane: str, kind: str, *, before: int | None = None
+    ) -> StoredEvent | None:
+        self._live()
+        for event in reversed(self.events):
+            if (
+                event.lane_id == lane
+                and event.kind == kind
+                and (before is None or event.seq < before)
             ):
                 return copy.deepcopy(event)
         return None

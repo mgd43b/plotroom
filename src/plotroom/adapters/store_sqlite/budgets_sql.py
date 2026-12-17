@@ -31,7 +31,8 @@ _OPENROUTER_BUDGETS = text("""
     WHERE budgets.provider = 'openrouter' AND project_meta.key GLOB :pattern
       AND (lanes.state != 'archived' OR budgets.lane IN (
         SELECT json_extract(fields, '$.args.lane') FROM events
-        WHERE kind = 'core.lane_archive' AND observed_at > :archive_cutoff
+        WHERE kind IN ('core.lane_archive', 'core.lane_archive_settle')
+          AND observed_at > :archive_cutoff
       ))
     ORDER BY budgets.run
 """)

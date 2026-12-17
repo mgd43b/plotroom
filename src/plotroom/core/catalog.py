@@ -67,6 +67,7 @@ from plotroom.core.lanes import (
     LANE_WAITING_CLEARED,
     LANE_WAITING_CLEARED_FIELDS,
     archive_lane,
+    archive_settle,
     checklist_done,
     checklist_import,
     checklist_move,
@@ -391,6 +392,15 @@ def build_catalog(
     )
     catalog.commands.register(
         Command("lane_archive", (lane,), partial(archive_lane, workers=workers)), rules=orchestrator
+    )
+    catalog.commands.register(
+        Command(
+            "lane_archive_settle",
+            (lane, FieldSpec("reason", "str"), FieldSpec("evidence", "object", required=False)),
+            partial(archive_settle, workers=workers, repository=github_repository),
+            lane_scoped=True,
+        ),
+        rules=orchestrator,
     )
     events.register(EventKind(LANE_BRANCH_CHANGED, LANE_BRANCH_FIELDS, frozenset({"system"})))
     events.register(
