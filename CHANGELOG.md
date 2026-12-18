@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.1 (2026-12-18)
+
+## What's Changed
+* fix: name invalid evidence keys and open steps in settlement refusals by @mgd43b in https://github.com/mgd43b/plotroom/pull/502
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.10.0...v0.10.1
+
 ## 0.10.0 (2026-12-17)
 
 ## What's Changed
