@@ -58,21 +58,25 @@ async def move(ledger: Ledger, source: str, destination: str, step_id: int) -> s
     return result.result["follow_up_id"]
 
 
+async def prepare_merged_lanes(ledger: Ledger, steps: list[dict[str, str]]) -> None:
+    await prepare(ledger, steps)
+    await start_destination(ledger)
+    await pull(ledger, 1)
+    await pull(ledger, 2, state="open")
+    await ledger.execute(
+        "worker:relay",
+        "lane_ready",
+        "second",
+        {"lane": DESTINATION, "pr": 2, "head_sha": SHA, "checklist": STEPS},
+    )
+    await pull(ledger, 2)
+
+
 async def test_preview_settle_replay_and_history(tmp_path: Path) -> None:
     clock = FixedClock()
     third = {"step": "Report", "owner": ROLE, "ref": "report"}
     async with open_ledger(tmp_path, clock) as ledger:
-        await prepare(ledger, [*STEPS, third])
-        await start_destination(ledger)
-        await pull(ledger, 1)
-        await pull(ledger, 2, state="open")
-        await ledger.execute(
-            "worker:relay",
-            "lane_ready",
-            "second",
-            {"lane": DESTINATION, "pr": 2, "head_sha": SHA, "checklist": STEPS},
-        )
-        await pull(ledger, 2)
+        await prepare_merged_lanes(ledger, [*STEPS, third])
         await ledger.execute(
             "worker:desktop",
             "checklist_done",
@@ -215,6 +219,76 @@ async def test_bad_input_and_other_roles_leave_no_trace(tmp_path: Path) -> None:
         assert contents(tmp_path) == before
 
 
+@pytest.mark.parametrize(
+    ("evidence", "invalid"),
+    [
+        ({"1": "already done"}, '"1"'),
+        ({"unknown": "missing", "2": "valid", "02": "alias"}, '"02", "unknown"'),
+    ],
+)
+async def test_invalid_evidence_retry_after_restart(
+    tmp_path: Path, evidence: dict[str, str], invalid: str
+) -> None:
+    clock = FixedClock()
+    args = {**ARGS, "evidence": evidence}
+    async with open_ledger(tmp_path, clock) as ledger:
+        await prepare(ledger, STEPS)
+        await pull(ledger, 1)
+        await ledger.execute(ROLE, "checklist_done", "done", {"lane": LANE, "step_id": 1})
+        before = contents(tmp_path)
+        with pytest.raises(LedgerError) as first:
+            await ledger.execute(ROLE, SETTLE, "retry", args)
+        assert first.value.code == "invalid"
+        assert first.value.message == f'Invalid evidence keys [{invalid}]. Open step IDs ["2"].'
+        assert contents(tmp_path) == before
+
+    async with open_ledger(tmp_path, clock) as ledger:
+        with pytest.raises(LedgerError) as retry:
+            await ledger.execute(ROLE, SETTLE, "retry", args)
+        assert retry.value.code == first.value.code
+        assert retry.value.message == first.value.message
+        assert contents(tmp_path) == before
+
+
+async def test_invalid_evidence_lists_follow_ups_by_id_after_checklist_steps(
+    tmp_path: Path,
+) -> None:
+    clock = FixedClock()
+    async with open_ledger(tmp_path, clock) as ledger:
+        await prepare_merged_lanes(ledger, STEPS)
+        with patch("plotroom.core.lanes.uuid") as ids:
+            ids.uuid7.side_effect = ["z", "a"]
+            await move(ledger, DESTINATION, LANE, 1)
+            clock.advance(1)
+            await move(ledger, DESTINATION, LANE, 2)
+        args = {**ARGS, "evidence": {"follow_up_z": "valid", "3": "missing"}}
+        with pytest.raises(LedgerError) as exc:
+            await ledger.execute(ROLE, SETTLE, "mixed", args)
+        assert exc.value.message == (
+            'Invalid evidence keys ["3"]. Open step IDs ["1", "2", "follow_up_a", "follow_up_z"].'
+        )
+
+
+async def test_invalid_evidence_bounds_both_lists_and_escapes_keys(tmp_path: Path) -> None:
+    steps = [{**STEPS[0], "step": str(i)} for i in range(12)]
+    evidence = {f"bad-{i:02}": "ignored" for i in reversed(range(13))}
+    evidence["\n" + "x" * 10000] = "ignored"
+    async with open_ledger(tmp_path, FixedClock()) as ledger:
+        await prepare(ledger, steps)
+        await pull(ledger, 1)
+        before = contents(tmp_path)
+        with pytest.raises(LedgerError) as exc:
+            await ledger.execute(ROLE, SETTLE, "many", {**ARGS, "evidence": evidence})
+        assert exc.value.code == "invalid"
+        assert exc.value.message == (
+            'Invalid evidence keys ["\\n' + "x" * 63 + '"..., '
+            '"bad-00", "bad-01", "bad-02", "bad-03", "bad-04", "bad-05", "bad-06", '
+            '"bad-07", "bad-08"] (4 more). '
+            'Open step IDs ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"] (2 more).'
+        )
+        assert contents(tmp_path) == before
+
+
 async def test_preview_bounds_the_batch_and_checks_each_lane_once(tmp_path: Path) -> None:
     from plotroom.core.lanes import settlement_candidates
 
@@ -249,8 +323,15 @@ async def test_eligibility_rechecked_in_writer(tmp_path: Path) -> None:
         await move(ledger, LANE, DESTINATION, 1)
         await refused(ledger, DESTINATION, "conflict")
         assert (await ledger.lane_archive_preview(ROLE, [LANE]))[0]["steps"]
+        args = {**ARGS, "evidence": {"1": "moved"}}
+        with pytest.raises(LedgerError) as first:
+            await ledger.execute(ROLE, SETTLE, "retry", args)
+        assert first.value.code == "invalid"
         await poll(ledger, replace(observed("other", 4, "open"), branch="branch-1"))
         before = contents(tmp_path)
+        with pytest.raises(LedgerError, match="open PR") as retry:
+            await ledger.execute(ROLE, SETTLE, "retry", args)
+        assert retry.value.code == "conflict"
         await refused(ledger, LANE, "conflict")
         assert contents(tmp_path) == before
         await ledger.execute(ROLE, "checklist_done", "last", {"lane": LANE, "step_id": 2})

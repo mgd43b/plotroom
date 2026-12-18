@@ -139,6 +139,7 @@ def test_archive_settlement_guide() -> None:
         "1 to 200 lane IDs",
         "lane_archive_settle(",
         'evidence={"',
+        'Invalid evidence keys ["1"]. Open step IDs ["2"].',
         "core.lane_archive_settle",
         "completion_ref",
         "follow_up_id",

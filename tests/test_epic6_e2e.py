@@ -198,6 +198,13 @@ async def test_settlement_records_evidence_and_replays_over_mcp(
         await worker("lane_archive_settle", **args, error="forbidden")
         [preview] = (await call("lane_archive_preview", lanes=[lane]))["lanes"]
         assert preview == {"lane": lane, "steps": [{"step_id": 1, **step}]}
+        bad = {**args, "request_id": "bad-key", "evidence": {"2": "release/2"}}
+        refusal = await call("lane_archive_settle", **bad, error="invalid")
+        assert await call("lane_archive_settle", **bad, error="invalid") == refusal
+        assert refusal == {
+            "code": "invalid",
+            "message": 'Invalid evidence keys ["2"]. Open step IDs ["1"].',
+        }
         result = await call("lane_archive_settle", **args)
         assert result["state"] == "archived"
         assert result["settled"] == [
