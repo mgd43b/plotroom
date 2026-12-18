@@ -323,8 +323,15 @@ async def test_eligibility_rechecked_in_writer(tmp_path: Path) -> None:
         await move(ledger, LANE, DESTINATION, 1)
         await refused(ledger, DESTINATION, "conflict")
         assert (await ledger.lane_archive_preview(ROLE, [LANE]))[0]["steps"]
+        args = {**ARGS, "evidence": {"1": "moved"}}
+        with pytest.raises(LedgerError) as first:
+            await ledger.execute(ROLE, SETTLE, "retry", args)
+        assert first.value.code == "invalid"
         await poll(ledger, replace(observed("other", 4, "open"), branch="branch-1"))
         before = contents(tmp_path)
+        with pytest.raises(LedgerError, match="open PR") as retry:
+            await ledger.execute(ROLE, SETTLE, "retry", args)
+        assert retry.value.code == "conflict"
         await refused(ledger, LANE, "conflict")
         assert contents(tmp_path) == before
         await ledger.execute(ROLE, "checklist_done", "last", {"lane": LANE, "step_id": 2})

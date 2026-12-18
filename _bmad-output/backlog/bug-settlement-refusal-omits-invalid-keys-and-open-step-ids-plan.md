@@ -37,10 +37,11 @@ The ledger looks up successful receipts before dispatch. A handler refusal abort
 
 ## Review Triage Log
 
-Quick review found no defects. Adversarial review found two low-impact test gaps, both addressed. No high, medium, false or unverified findings.
+Quick review found no defects. Adversarial review found two low-impact test gaps. PR review found one medium-impact documentation issue. All three were addressed. No high, false or unverified findings.
 
 - Low, patched. One follow-up could not prove lexical ordering. Move two steps in reverse ID order with distinct timestamps and check the refusal.
 - Low, patched. The guide check could miss removal of the example. Assert the correction example in `tests/test_docs_setup.py`.
+- Medium, patched during PR review. A new open PR can change a refusal even with unchanged steps. Clarify the ledger recheck in the guide and verify that the same request ID returns `conflict` after observing an open PR on the branch.
 
 ## Verification
 

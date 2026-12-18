@@ -306,8 +306,9 @@ than 64 characters shows its first 64 followed by `...`. Use `lane_archive_previ
 the full list of open steps.
 
 Use a separate request ID per lane. Reusing the ID after success returns the original
-result. A refusal leaves no receipt, so an identical retry gives the same refusal while
-the lane is unchanged and checks the current steps if they have changed.
+result. A refusal leaves no receipt. An identical retry rechecks the current ledger and
+returns the same refusal if all settlement conditions are unchanged. For example, a new
+open PR on the branch can cause `conflict` before Plotroom checks the evidence keys.
 
 The lane leaves the board and releases its claims. Plotroom clears the lane's archive proposal,
 merge notices and checklist reminders from the board. Worker messages already queued for
