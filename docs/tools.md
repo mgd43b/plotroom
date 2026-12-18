@@ -295,8 +295,19 @@ lane_archive_settle(
 This rechecks the lane and settles **all** its open steps in one transaction. The reason
 must be nonblank. Evidence is optional for any step. Key each entry by the `step_id` as a
 string or the exact `follow_up_id` from preview. A blank value or a key for a closed or
-unknown step rejects the whole call. Use a separate request ID per lane and reuse it to
-recover the original result on retry.
+unknown step rejects the whole call without changing the ledger.
+
+If a key matches no open step, `invalid` lists the unmatched keys and the open step IDs.
+For example, if step 1 is done and only step 2 remains, supplying evidence for step 1 gives
+`Invalid evidence keys ["1"]. Open step IDs ["2"].` Remove the rejected key or use the
+correct ID for that evidence. Checklist IDs appear in numeric order, followed by follow-up
+IDs in lexical order. Each list shows up to 10 entries and counts any others. A key longer
+than 64 characters shows its first 64 followed by `...`. Use `lane_archive_preview` for
+the full list of open steps.
+
+Use a separate request ID per lane. Reusing the ID after success returns the original
+result. A refusal leaves no receipt, so an identical retry gives the same refusal while
+the lane is unchanged and checks the current steps if they have changed.
 
 The lane leaves the board and releases its claims. Plotroom clears the lane's archive proposal,
 merge notices and checklist reminders from the board. Worker messages already queued for

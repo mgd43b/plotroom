@@ -1,9 +1,11 @@
 """Persistent lane lifecycle and worker ownership."""
 
+import json
 import uuid
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from functools import partial
+from heapq import nsmallest
 from typing import TYPE_CHECKING, Any
 
 from plotroom.core.checklists import (
@@ -727,6 +729,18 @@ async def settlement_candidates(
     return lane, steps
 
 
+def _evidence_key_list(keys: Collection[int | str]) -> str:
+    """Show numeric checklist IDs before follow-up IDs. Treat caller keys as literal strings."""
+    shown = nsmallest(10, keys, key=lambda key: (isinstance(key, str), key))
+    labels: list[str] = []
+    max_chars = 64
+    for key in shown:
+        text = str(key)
+        labels.append(json.dumps(text[:max_chars]) + ("..." if len(text) > max_chars else ""))
+    omitted = len(keys) - len(shown)
+    return f"[{', '.join(labels)}]" + (f" ({omitted} more)" if omitted else "")
+
+
 async def archive_settle(
     uow: UnitOfWork, args: dict[str, Any], *, workers: frozenset[str], repository: str | None
 ) -> dict[str, Any]:
@@ -736,8 +750,13 @@ async def archive_settle(
     open_pulls = await uow.open_pulls(repository) if repository is not None else ()
     lane, steps = await settlement_candidates(uow, args["lane"], repository, open_pulls)
     evidence: dict[str, Any] = args.get("evidence", {})
-    if evidence.keys() - {str(step.id) for step in steps}:
-        raise LedgerError("invalid", "evidence keys must identify open steps on this lane")
+    if invalid := evidence.keys() - {str(step.id) for step in steps}:
+        open_ids = [step.id for step in steps]
+        raise LedgerError(
+            "invalid",
+            f"Invalid evidence keys {_evidence_key_list(invalid)}. "
+            f"Open step IDs {_evidence_key_list(open_ids)}.",
+        )
     if not all(isinstance(value, str) and value.strip() for value in evidence.values()):
         raise LedgerError("invalid", "evidence must contain non-empty strings")
     settled = [

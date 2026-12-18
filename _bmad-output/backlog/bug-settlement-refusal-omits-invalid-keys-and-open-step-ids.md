@@ -12,7 +12,7 @@ risk: low
 severity: P2
 tracker_id: "501"
 remote: "https://github.com/mgd43b/plotroom/issues/501"
-tracker_status: in-progress
+tracker_status: review
 ---
 
 # Settlement refusal omits invalid keys and open step IDs
