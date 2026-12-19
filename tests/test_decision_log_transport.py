@@ -197,3 +197,51 @@ async def test_authenticated_reference_and_verbatim_copy(
         assert rows[copy["ask_id"]]["text"] == "null"
         assert {row["settled_by"] for row in rows.values()} == {words["decision_id"]}
         assert await ask_items(call) == {}
+
+        for name, field, expected in (
+            ("decisions", "decision_id", {dec["decision_id"], words["decision_id"]}),
+            ("asks", "ask_id", {ask["ask_id"], copy["ask_id"]}),
+        ):
+            first = await call(name, limit=1)
+            token = first["next_after"]
+            await worker(name, after=token, error="forbidden")
+            await call(name, after="invalid", error="invalid")
+            await call(name, after="null", error="invalid")
+            await call(name, limit=51, error="invalid")
+            final = await call(name, limit=1, after=token)
+            assert set(final) == {name}
+            assert {first[name][0][field], final[name][0][field]} == expected
+
+        assert await call("decisions", governs=None) == await call("decisions")
+        assert await call("decisions", governs="null") == {"decisions": []}
+        # The pointer and the chat citation identify exactly the same external entry.
+        cited = await call(
+            "decide",
+            who=HUMAN,
+            exact_words="Approved",
+            where_ref={"kind": "chat", "ref": dec["locator"]},
+            governs=[f"{REPO}#1"],
+            settles=[],
+            request_id="same-entry",
+        )
+        history = await call("decisions", limit=1)
+        by_id: dict[str, dict[str, Any]] = {}
+        while True:
+            [record] = history["decisions"]
+            by_id[record["decision_id"]] = record
+            if "next_after" not in history:
+                break
+            history = await call("decisions", limit=1, after=history["next_after"])
+        assert by_id[dec["decision_id"]] == dec
+        approval = by_id[cited["decision_id"]]
+        assert approval["where_ref"]["ref"] == dec["locator"]
+        assert approval["exact_words"] == "Approved"
+        assert await goal(approval["decision_id"])
+        # Fresh request so the earlier goal_set receipt cannot mask the result.
+        await call(
+            "goal_set",
+            request_id="pointer-again",
+            name="approval",
+            text=f'every issue where state = open satisfies decision "{dec["decision_id"]}"',
+        )
+        assert not (await call("goal", name="approval"))["done"]

@@ -8,6 +8,8 @@ from typing import Any
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from plotroom.adapters.store_sqlite.history_sql import seek
+from plotroom.core.history import HistoryWindow
 from plotroom.core.human_queue import Decision
 
 _INSERT_DECISION = text("""
@@ -16,10 +18,11 @@ _INSERT_DECISION = text("""
 """)
 _LIST_DECISIONS = text("""
     SELECT * FROM decisions AS decision
-    WHERE :governs IS NULL OR EXISTS (
+    WHERE (decision.created_at, decision.id) > (:stamp, :id)
+      AND (:governs IS NULL OR EXISTS (
         SELECT 1 FROM json_each(decision.governs) AS ticket WHERE ticket.value = :governs
-    )
-    ORDER BY decision.rowid
+    ))
+    ORDER BY decision.created_at, decision.id LIMIT :limit
 """)
 
 
@@ -38,8 +41,10 @@ async def insert_decision(connection: AsyncConnection, decision: Decision) -> No
     )
 
 
-async def list_decisions(connection: AsyncConnection, governs: str | None) -> list[Decision]:
-    rows = await connection.execute(_LIST_DECISIONS, {"governs": governs})
+async def list_decisions(
+    connection: AsyncConnection, governs: str | None, window: HistoryWindow
+) -> list[Decision]:
+    rows = await connection.execute(_LIST_DECISIONS, {"governs": governs, **seek(window)})
     return [decision_from_row(row) for row in rows]
 
 

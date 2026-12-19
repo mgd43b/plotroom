@@ -285,6 +285,27 @@ the caller's role, and anything not allowed is refused with `forbidden`. The obs
 `snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
 `merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.
 
+## Page through decisions and asks
+
+`decisions` and `asks` return up to 50 records by default. Set `limit` to an integer from 1
+through 50. Each list interleaves copies and references by ascending creation time, then
+by local ID. When the reply includes `next_after`, pass it unchanged as `after` with the
+same tool and filter. Reading resumes just after the last returned pair, even when several
+records share a timestamp. The final page omits `next_after`.
+
+`decisions(governs="owner/repo#42", limit=10)` returns only full decisions governing that
+exact ticket. `asks(stale_only=true)` includes open and snoozed stale reminders and excludes
+settled asks. Both filters apply before the page limit. Each call reads current records, so
+start again from the first page to pick up changes behind the cursor.
+
+Each tick checks up to 50 pending GitHub copies per repository and, when enabled, up to
+50 pending references separately. GitHub projection updates and copy writes can also
+advance the copy checks. A new reference gets checked immediately. Each round stops at
+the highest pending ID it started with, then wraps on the next pass. Progress commits
+with the reminders and survives restarts. For a steady backlog of 125 pending asks of one
+kind, a newly due reminder can take up to three passes to appear. New arrivals beyond
+the round's last ID join the next round. The GitHub projection still covers every pending issue.
+
 ## Link an external decision log
 
 Full copies are the default. To let the orchestrator record a pointer instead, set one
@@ -319,9 +340,10 @@ posting time and optionless asks only with a zero count. Without a comment, `ask
 `ask_orphaned` are unavailable. Removing the setting disables new references and pauses their
 age checks. Existing records remain readable.
 
-**Ledger upgrade.** On startup Plotroom backs up an existing ledger before applying revision
-`0039` after `0038`. The new table starts empty. Existing copies, citations and pending asks
-stay in place. No setting is required to keep using full copies.
+**Ledger upgrade.** On startup Plotroom backs up an existing ledger before upgrading it.
+Revision `0039` adds the empty reference table. Revision `0040` adds only indexes for history
+pages and pending copies. Existing copies, citations, references and pending asks stay in
+place. No setting is required to keep using full copies.
 
 ## Track work-item evidence
 

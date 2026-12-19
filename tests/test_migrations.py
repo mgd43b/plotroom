@@ -1608,3 +1608,37 @@ async def test_decision_log_upgrade_preserves_full_copies_and_pending_ask(tmp_pa
                     assert not db.execute("SELECT * FROM decision_log_refs").fetchall()
     finally:
         await store.close()
+
+
+async def test_mixed_history_upgrade_only_adds_indexes(tmp_path: Path) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-pages", "0039"))
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute("""INSERT INTO decisions VALUES
+                ('dec_1', 'human', 'words', '{}', '["42"]', '[]', '2026-11-22T12:00:00Z')""")
+            db.execute("""INSERT INTO human_asks VALUES
+                ('ask_1', 'fixture/repo', 1, 'question', '[]', 1,
+                  '2026-11-22T12:00:00Z', '2026-11-22T12:00:00Z', NULL)""")
+            db.execute("""INSERT INTO decision_log_refs VALUES
+                ('ask_ref_1', 'ask', 'entry', 'log/entry', 'orchestrator',
+                 '2026-11-22T12:00:00Z', NULL, NULL, NULL)""")
+        await store.migrate()
+        [backup] = (tmp_path / "migration-backups").glob("demo.db.pre-migration-*.bak")
+        with (
+            closing(sqlite3.connect(backup)) as before,
+            closing(sqlite3.connect(store.path)) as after,
+        ):
+            for table in ("decisions", "human_asks", "decision_log_refs"):
+                query = f"SELECT * FROM {table}"
+                assert after.execute(query).fetchall() == before.execute(query).fetchall()
+            query = "SELECT name FROM sqlite_master WHERE type='index'"
+            assert set(after.execute(query)) - set(before.execute(query)) == {
+                ("ix_decisions_created",),
+                ("ix_human_asks_created",),
+                ("ix_log_refs_created",),
+                ("ix_pending_human_asks",),
+            }
+    finally:
+        await store.close()
