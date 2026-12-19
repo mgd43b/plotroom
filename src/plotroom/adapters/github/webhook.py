@@ -18,7 +18,7 @@ import hmac
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -27,6 +27,7 @@ from plotroom._secret_file import read_secret_file
 from plotroom.adapters.github.wake import (
     ABSORBED,
     CHECKS,
+    CLAIM_BRANCH,
     DEPLOYMENT,
     DROPPED,
     DUPLICATE,
@@ -186,7 +187,11 @@ def _with(kind: str, key: str | None) -> tuple[WakeTarget, ...]:
 
 
 def classify(
-    event: str, payload: Mapping[str, Any], default_branch: str | None
+    event: str,
+    payload: Mapping[str, Any],
+    default_branch: str | None,
+    *,
+    claim_branches: Set[str] = frozenset(),
 ) -> tuple[WakeTarget, ...]:
     """The refresh targets a verified delivery asks for. Only validated identifiers select reads;
     what is read is decided by the GitHub API, never by the payload."""
@@ -216,13 +221,15 @@ def classify(
         if not isinstance(ref, str) or not ref.startswith("refs/heads/"):
             return ()  # a tag push, or no branch at all
         branch = ref.removeprefix("refs/heads/")
+        hint = (WakeTarget(CLAIM_BRANCH, branch),) if branch in claim_branches else ()
         stated = _object(payload.get("repository")).get("default_branch")
         if default_branch is None or stated != default_branch or branch == default_branch:
             return (
                 WakeTarget(MAIN_CI),
                 WakeTarget(MAIN),
+                *hint,
             )  # re-read GitHub to settle the default branch
-        return ()  # a confirmed nondefault branch
+        return hint
     if event == "issues":
         return (WakeTarget(ISSUES),)
     if event == "issue_comment":
@@ -387,7 +394,12 @@ class GitHubWebhookReceiver:
             return 202, "no_delivery_id"
         outcomes: set[str] = set()
         for project in eligible:
-            targets = classify(event, payload, project.queue.default_branch)
+            targets = classify(
+                event,
+                payload,
+                project.queue.default_branch,
+                claim_branches=project.queue.claim_branches,
+            )
             outcomes.add(project.queue.offer(delivery_id, targets))
         for outcome in (QUEUED, ABSORBED, DUPLICATE, DROPPED):
             if outcome in outcomes:

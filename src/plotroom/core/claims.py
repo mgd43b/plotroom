@@ -236,16 +236,39 @@ async def claim(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
     changes = [entry for entry in requested if entry not in existing]
     if changes:
         await uow.save_claims(changes)
-    return {"claims": [entry.render() for entry in requested], "changed": bool(changes)}
+    changed = bool(changes)
+    if "item" in args:
+        from plotroom.core.claim_release import bind_claim
+
+        linked = await bind_claim(
+            uow, lane, [entry.glob for entry in requested], args["item"], args.get("branch")
+        )
+        changed |= linked
+    elif "branch" in args:
+        raise LedgerError("invalid", "a claim branch requires an item")
+    elif changes and uow.claim_policy:
+        from plotroom.core.claim_release import held_assignments
+
+        # An unmapped path holds every assignment, including a finished lane's.
+        holders = await held_assignments(uow, uow.claim_policy)
+        if any(lane in owners and len(owners) > 1 for owners in holders.values()):
+            raise LedgerError("conflict", "item is held by another lane")
+    return {"claims": [entry.render() for entry in requested], "changed": changed}
 
 
 async def release(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
     lane: str = args["lane"]
     await _editable_lane(uow, lane)
     patterns = set(_patterns(args["globs"]))
+    if "proposal" in args:
+        from plotroom.core.claim_release import confirm_proposal
+
+        return await confirm_proposal(uow, lane, args["proposal"], patterns)
     released = [entry for entry in await uow.lane_claims(lane) if entry.glob in patterns]
     if released:
-        await uow.delete_claims(lane, [entry.glob for entry in released])
+        globs = [entry.glob for entry in released]
+        await uow.protect_local_work(lane, globs)
+        await uow.delete_claims(lane, globs)
     return {"claims": [entry.render() for entry in released], "changed": bool(released)}
 
 

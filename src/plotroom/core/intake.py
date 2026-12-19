@@ -75,6 +75,7 @@ async def record_claude(
     uow: UnitOfWork,
     report: SessionEvent,
     *,
+    item: str | None = None,
     lane: str | None = None,
     session_worker: str | None = None,
     scope: SessionScope | None = None,
@@ -91,13 +92,22 @@ async def record_claude(
     if role == "worker":
         if session_worker is not None and session_worker != caller:
             raise LedgerError("forbidden", "the Claude session is bound to another worker")
-        lane = await _worker_report_lane(uow, caller, lane, scope)
+        bound = await _worker_report_lane(uow, caller, lane, scope)
+        if item is not None and lane is not None and bound != lane:
+            raise LedgerError("forbidden", "a worker can only report items on its own lane")
+        lane = bound
     elif lane is None and session_worker is not None:
         lane = await infer_lane(uow, worker=session_worker)
     elif lane is not None and await uow.find_lane(lane) is None:
         raise LedgerError("not_found", "lane not found")
 
     fields: dict[str, Any] = {"session_id": report.session_id}
+    if item is not None:
+        if report.kind != SESSION_MESSAGE or role != "worker":
+            raise LedgerError("forbidden", "only a worker session message may report an item")
+        if lane is None:
+            raise LedgerError("forbidden", "an item requires a bound lane")
+        fields["item"] = item
     if report.kind == SESSION_MESSAGE:
         if not report.upstream_id or report.turn_index is not None:
             raise LedgerError("invalid", "a session message needs upstream_id and no turn_index")

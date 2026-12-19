@@ -320,6 +320,9 @@ published separately, so the version it runs can be behind the latest release.
   [hosted daemon](docs/running.md#use-a-hosted-daemon).
 - [GitHub Enterprise Server reads](docs/features.md#github-enterprise-server) are opt-in per
   project. An offline HTTPS double exercises PAT and App access. Live verification is pending.
+- [Quiet claim review](docs/tools.md#review-quiet-claims) is opt-in per project. Worker reports,
+  branch activity and open PRs protect work. Only the owner or orchestrator can confirm release.
+  Fixture checks cover the feature. Live verification is pending.
 - [Textual conflict advice](docs/features.md#textual-conflict-advice) is opt-in per project.
   A local Git mirror lets lanes see conflicting PRs and learn when to merge the updated default
   branch. Fixture checks cover the feature. Live verification is pending.

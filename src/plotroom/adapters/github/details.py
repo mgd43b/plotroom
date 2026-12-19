@@ -25,6 +25,7 @@ from plotroom.adapters.github import (
     repository_client,
     wake,
 )
+from plotroom.adapters.github.branch_activity import fetch_branch_activity
 from plotroom.adapters.github.budget import (
     ScaleAllowance,
     ScaleDeferred,
@@ -69,6 +70,7 @@ from plotroom.adapters.github.read import (
 )
 from plotroom.adapters.github.scale import BATCH, ScalePoll
 from plotroom.adapters.github.wake import ForcedReadStopped, WakeTarget
+from plotroom.core.claim_activity import BranchObservation
 from plotroom.core.events import format_time
 from plotroom.core.github import (
     DETAILS,
@@ -85,6 +87,7 @@ from plotroom.core.github import (
     FetchRetry,
     ObservedPull,
     PullRequest,
+    ReadInterrupted,
     apply_ask_comment_history,
     apply_comments,
     apply_merge_sha_backfill,
@@ -494,6 +497,7 @@ class GitHubDetailPoller:
         self.include_issue_tree = include_issue_tree
         self.ci_workflow = ci_workflow
         self.on_merge_evidence = on_merge_evidence
+        self._claim_cursor = 0
         self._comparison_cursor = 0
         self._log_attempts: dict[int, int] = {}  # job id -> reads tried by this daemon
         self._ask_history_offset = 0
@@ -516,6 +520,65 @@ class GitHubDetailPoller:
         # Whether a woken batch has read main's CI and not yet judged it for the red-main item.
         # Until it has, the batch does not read it again.
         self._main_ci_unreported = False
+
+    async def _claim_read(
+        self, client: httpx.AsyncClient, token: str, branch: str
+    ) -> BranchObservation:
+        started = self.clock.now()
+        try:
+            return await fetch_branch_activity(self.api, client, token, branch, self.clock)
+        except GitHubRateLimited, ReadInterrupted, asyncio.CancelledError:
+            # The tip may already have changed before the pull list was interrupted.
+            incomplete = BranchObservation(self.api.repository, branch, started)
+            await self.ledger.observe_claims([incomplete])
+            raise
+        except GitHubUnavailable, httpx.RequestError, ValueError, TimeoutError:
+            return BranchObservation(self.api.repository, branch, started)
+
+    async def confirm_claim_branches(self, branches: list[str]) -> list[BranchObservation]:
+        """Confirm a proposal outside the writer. A cooldown or partial read cannot authorize it."""
+        reads: list[BranchObservation] = []
+        try:
+            if await self.cooling_down():
+                return []
+            async with (
+                asyncio.timeout(20),
+                repository_client(self.credential) as client,
+                self._counted("claim_release"),
+            ):
+                token = await self.credential.token()
+                for branch in branches:
+                    reads.append(await self._claim_read(client, token, branch))
+        except GitHubRateLimited as exc:
+            await self.record_rate_limit(exc)
+        except GitHubUnavailable, httpx.RequestError, TimeoutError:
+            pass
+        return reads
+
+    async def _poll_claims(
+        self, client: httpx.AsyncClient, token: str, hints: list[str] | None = None
+    ) -> None:
+        if not self.ledger.claim_policy or await self.cooling_down():
+            return
+        branches = sorted(self.ledger.claim_branches)
+        if not branches:
+            return
+        if hints is not None:
+            branches = sorted(set(hints).intersection(branches))
+        else:
+            start = self._claim_cursor % len(branches)
+            branches = branches[start:] + branches[:start]
+        reads: list[BranchObservation] = []
+        try:
+            for branch in branches:
+                if not self._optional_reads():
+                    break
+                reads.append(await self._claim_read(client, token, branch))
+                if hints is None:
+                    self._claim_cursor += 1
+        finally:
+            if reads:
+                await self.ledger.observe_claims(reads)
 
     async def confirm_gate(self, snapshot: GateSnapshot) -> GateSnapshot | None:
         """Read authoritative evidence on demand for a pinned clerk recheck."""
@@ -842,6 +905,7 @@ class GitHubDetailPoller:
                 )
                 if optional and not forced:
                     await self._keep_owned_pull_logs(client, token, deadline)
+                    await self._poll_claims(client, token)
         except ScaleDeferred:
             if token and self._main_ci_unreported:
                 await self._report_red_main(client, token, 0, read_logs=False)
@@ -2139,6 +2203,8 @@ class GitHubDetailPoller:
             await poll_deployment(
                 self.ledger, self.api, client, token, int(key), format_time(self.clock.now())
             )
+        if wake.CLAIM_BRANCH in by_kind:
+            await self._poll_claims(client, token, by_kind[wake.CLAIM_BRANCH])
         if unknown_head and not repository_wide:
             # A SHA that is neither a projected PR head nor main's: the ordinary cycle decides.
             await self._forced_repository(client, list_poll)
