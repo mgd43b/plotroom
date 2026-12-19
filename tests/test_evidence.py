@@ -1,9 +1,8 @@
 """Versioned work-item proof on the project's own SQLite transaction and board."""
 
 import json
-import sqlite3
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -11,11 +10,9 @@ import pytest
 
 from fakes import FixedClock
 from plotroom.adapters.store_sqlite import SqliteStore
-from plotroom.adapters.store_sqlite.evidence_sql import SqliteEvidence
-from plotroom.core.catalog import build_catalog
+from plotroom.core.catalog import build_catalog, register_evidence
 from plotroom.core.events import LedgerError
 from plotroom.core.evidence import (
-    EVIDENCE_ITEMS,
     GAP,
     MISSING,
     REQUEST,
@@ -93,41 +90,11 @@ async def test_source_read_is_independent_of_assignments() -> None:
         await read_requirements(Source(), "#missing")
 
 
-# Temporary fixture until the shared migration revision can be assigned.
-SCHEMA = """
-CREATE TABLE evidence_requirements (
- work_item TEXT NOT NULL, version INTEGER NOT NULL, kind TEXT NOT NULL, environment TEXT NOT NULL,
- route TEXT NOT NULL, minimum_release TEXT, position INTEGER NOT NULL,
- PRIMARY KEY (work_item, version, kind, environment)
-);
-CREATE TABLE evidence_receipts (
- work_item TEXT NOT NULL, version INTEGER NOT NULL, kind TEXT NOT NULL, environment TEXT NOT NULL,
- sequence INTEGER NOT NULL, lane TEXT NOT NULL, role TEXT NOT NULL, passed INTEGER NOT NULL,
- reference TEXT NOT NULL, release TEXT, reason TEXT, observed_at TEXT NOT NULL,
- PRIMARY KEY (work_item, version, kind, environment, sequence),
- FOREIGN KEY (work_item, version, kind, environment)
-   REFERENCES evidence_requirements(work_item, version, kind, environment)
-);
-CREATE TABLE evidence_releases (
- environment TEXT NOT NULL, lane TEXT NOT NULL, release TEXT NOT NULL, role TEXT NOT NULL,
- observed_at TEXT NOT NULL, PRIMARY KEY (environment, lane, release)
-);
-CREATE TABLE evidence_requests (
- work_item TEXT NOT NULL, version INTEGER NOT NULL, kind TEXT NOT NULL, environment TEXT NOT NULL,
- release TEXT, PRIMARY KEY (work_item, version, kind, environment),
- FOREIGN KEY (work_item, version, kind, environment)
-   REFERENCES evidence_requirements(work_item, version, kind, environment)
-);
-"""
-
-
 @pytest.fixture
 async def project(tmp_path: Path) -> Path:
     store = SqliteStore("demo", tmp_path)
     try:
         await store.migrate()
-        with closing(sqlite3.connect(store.path)) as conn:
-            conn.executescript(SCHEMA)
     finally:
         await store.close()
     async with session(tmp_path) as e:
@@ -145,13 +112,11 @@ async def session(
     root: Path, role: str = "orchestrator", policy: EvidencePolicy = POLICY
 ) -> AsyncGenerator[Evidence]:
     store = SqliteStore("demo", root)
-    catalog = build_catalog()
-    for kind in EVIDENCE_ITEMS:
-        catalog.register_item(kind)
+    catalog = register_evidence(build_catalog(policy.workers), policy)
     try:
         async with store.transaction() as tx:
             uow = UnitOfWork(tx, catalog.events, FixedClock(), role=role, items=catalog.items)
-            yield Evidence(uow, SqliteEvidence(tx._live), policy)  # pyright: ignore[reportPrivateUsage]
+            yield Evidence(uow, uow.evidence, policy)
     finally:
         await store.close()
 
@@ -568,3 +533,129 @@ async def test_new_version_cannot_inherit_even_an_identical_pass(project: Path) 
         [request] = await e.uow.active_items(REQUEST.name)
         assert request.context["version"] == 2
         assert request.role == "worker:tests"
+
+
+async def test_pass_is_bound_to_the_routed_lane(project: Path) -> None:
+    async with session(project) as e:
+        await e.track(replace(PLAN, checks=(LOCAL,)))
+    await report(project, UNIT)
+    async with session(project) as e:
+        await e.uow.save_route("test-suite", "other")
+        await e.reconcile(route="test-suite")
+        status = await e.status("#17")
+        assert status["state"] == "needs_evidence"
+        assert status["checks"][0]["receipt"]["lane"] == "tests"
+        [request] = await e.uow.active_items(REQUEST.name)
+        assert request.role == "worker:other"
+        assert request.context["previous_sequence"] == 1
+    await report(project, replace(UNIT, lane="other", sequence=2))
+    async with session(project) as e:
+        assert (await e.status("#17"))["state"] == "passed"
+
+
+async def test_disabled_project_withdraws_old_requests_and_exposes_no_evidence_kinds(
+    project: Path,
+) -> None:
+    from plotroom.core.ledger import Ledger
+
+    async with session(project) as e:
+        await e.track(PLAN)
+        assert await e.uow.active_items(REQUEST.name)
+    store = SqliteStore("demo", project)
+    catalog = build_catalog()
+    ledger = Ledger(store, catalog, FixedClock())
+    ledger.start()
+    try:
+        await ledger.initialize_overlaps()
+        assert not (await ledger.read_board("orchestrator"))[1]
+        assert REQUEST.name not in catalog.items
+        assert not any(name.startswith("evidence_") for name in catalog.commands.names)
+        with pytest.raises(LedgerError, match="disabled"):
+            await ledger.evidence_status("orchestrator", "#17")
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_writer_redirects_requests_on_route_and_lane_changes(project: Path) -> None:
+    from plotroom.core.ledger import Ledger
+
+    store = SqliteStore("demo", project)
+    ledger = Ledger(store, register_evidence(build_catalog(POLICY.workers), POLICY), FixedClock())
+    ledger.evidence_source = Source()
+    ledger.start()
+    try:
+        await ledger.execute("orchestrator", "evidence_sync", "sync", {"work_item": "#17"})
+        await ledger.execute(
+            "orchestrator", "route", "move", {"action_kind": "test-suite", "lane": "incoming"}
+        )
+        assert not (await ledger.read_next("worker:tests", 0, 20, REQUEST.name))[1]
+        [missing] = (await ledger.read_next("orchestrator", 0, 20, MISSING.name))[1]
+        assert missing.context["route"] == "test-suite"
+        await ledger.execute(
+            "orchestrator",
+            "lane_start",
+            "start",
+            {"lane": "incoming", "worker": "new", "branch": "new", "work_items": []},
+        )
+        assert not (await ledger.read_next("orchestrator", 0, 20, MISSING.name))[1]
+        [request] = (await ledger.read_next("worker:new", 0, 20, REQUEST.name))[1]
+        assert request.context["lane"] == "incoming"
+        await ledger.run(
+            "system",
+            lambda uow: uow.save_lane(Lane("incoming", "new", (), "new", state="archived")),
+        )
+        assert not (await ledger.read_next("worker:new", 0, 20, REQUEST.name))[1]
+        [missing] = (await ledger.read_next("orchestrator", 0, 20, MISSING.name))[1]
+        assert missing.context["route"] == "test-suite"
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_reroute_never_requests_a_release_older_than_proof(project: Path) -> None:
+    async with session(project) as e:
+        await e.track(replace(PLAN, checks=(TEST,)))
+    assert await observe(project, STAGED)
+    assert await observe(project, replace(STAGED, release="v10"))
+    await report(project, replace(TIMING, release="v10"))
+    async with session(project) as e:
+        await e.uow.save_route("timing", "other")
+        await e.reconcile(route="timing")
+        [request] = await e.uow.active_items(REQUEST.name)
+        assert request.context["release"] == "v10"
+    await report(project, replace(TIMING, lane="other", sequence=2, release="v10"))
+
+
+async def test_unknown_prior_release_cannot_be_replaced(project: Path) -> None:
+    async with session(project) as e:
+        await e.track(replace(PLAN, checks=(TEST,)))
+    await observe(project, STAGED)
+    await observe(project, replace(STAGED, release="v10"))
+    await report(project, replace(TIMING, release="v10", passed=False, reason="failure"))
+    policy = replace(POLICY, order=("v9", "next"))
+    async with session(project, "worker:bench", policy) as e:
+        with pytest.raises(LedgerError, match="release"):
+            await e.record(replace(TIMING, sequence=2))
+    async with session(project, policy=policy) as e:
+        assert (await e.status("#17"))["state"] == "gap"
+
+
+async def test_gap_keeps_missing_owner_visible_across_pages(project: Path) -> None:
+    async with session(project) as e:
+        for number in range(65):
+            await e.track(Requirements(str(number), 1, (LOCAL,)))
+        await e.track(replace(PLAN, checks=(LOCAL,)))
+    await report(project, replace(UNIT, passed=False, reason="failure"))
+    async with session(project) as e:
+        [gap] = await e.uow.active_items(GAP.name)
+        await e.uow.save_lane(Lane("tests", "tests", (), "tests", state="archived"))
+        await e.refresh_recipients()
+        assert await e.uow.active_items(GAP.name) == [gap]
+        assert not await e.uow.active_items(REQUEST.name)
+        assert len(await e.uow.active_items(MISSING.name)) == 66
+        await e.uow.save_route("test-suite", "other")
+        await e.reconcile(route="test-suite")
+        assert not await e.uow.active_items(MISSING.name)
+        assert len(await e.uow.active_items(REQUEST.name)) == 65
+        assert await e.uow.active_items(GAP.name) == [gap]

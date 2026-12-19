@@ -769,6 +769,48 @@ A custom `template` must use `{source_text}`, `{paths}`, `{dont_touch}`,
 `{plan}`, `{result}`, and `{standing_rules}`. It can also use `{worker}` and
 `{work_item}`. Write literal braces in the template as `{{` and `}}`.
 
+## Work-item evidence
+
+Add an `evidence` table to a project with a [work-item source](tools.md#track-work-item-evidence).
+Without that table tracking is off. List release labels from oldest to newest. Each source
+is the lane allowed to report releases for that environment. Routes map checks to owner lanes.
+
+```toml
+[projects.demo.evidence]
+order = ["v9", "v10", "v11"]
+sources.staging = "stage-watch"
+sources.production = "prod-watch"
+
+[projects.demo.routes]
+tests = "test-owner"
+timing = "bench"
+```
+
+In the source ticket put one fenced JSON block. Use its exact reference and a positive
+integer version. Increase the version whenever the requirements change. Each set contains
+1–64 checks, unique by kind and environment. Only `local` takes a null minimum.
+
+```plotroom-evidence
+{
+  "work_item": "17",
+  "version": 1,
+  "checks": [
+    {"kind":"unit","environment":"local","route":"tests","minimum_release":null},
+    {"kind":"measure","environment":"staging","route":"timing","minimum_release":"v9"},
+    {"kind":"measure","environment":"production","route":"timing","minimum_release":"v10"}
+  ]
+}
+```
+
+The orchestrator [syncs the item](tools.md#track-work-item-evidence) after each change.
+The ledger retains the last synced set after assignment. A new version starts with no proof.
+Passing records evidence only. It cannot authorize a deployment, change a checklist,
+archive a lane, edit a ticket or close an issue.
+
+**Migration.** Startup backs up an existing ledger in `migration-backups/` before applying
+`0037` after `0036`. The four new tables start empty. Existing checklist steps retain their
+completion references and supply no evidence receipts.
+
 ## Post-merge checklists
 
 A checklist needs [GitHub reads](#local-github-reads): Plotroom must see the lane's open PR at its

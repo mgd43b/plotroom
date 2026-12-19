@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from plotroom.core.ask_checks import Ask, IssueComment
     from plotroom.core.budgets import Budget
     from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
+    from plotroom.core.evidence import EvidenceStore
     from plotroom.core.goal_projection import GoalFacts, StoredGoal
     from plotroom.core.human_queue import Decision
     from plotroom.core.lane_binding import SessionCheckout
@@ -82,6 +83,12 @@ class ClaimWriter(Protocol):
     async def link_claims(self, lane: str, globs: list[str], link: ClaimLink) -> None: ...
     async def save_item_activity(self, item: ItemActivity) -> None: ...
     async def save_branch_activity(self, activity: BranchActivity) -> None: ...
+
+
+@runtime_checkable
+class EvidenceWriter(Protocol):
+    @property
+    def evidence(self) -> EvidenceStore: ...
 
 
 class PickupStore(Protocol):

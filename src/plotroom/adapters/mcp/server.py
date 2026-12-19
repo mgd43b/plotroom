@@ -279,6 +279,7 @@ def build_app(
     backup: Backup | None = None,
     bridge_enabled: bool = False,
     pickup_enabled: bool = False,
+    evidence_enabled: bool = False,
     trains_enabled: bool = False,
     work_item_sources: Mapping[str, WorkItemSource] | None = None,
     unavailable: str | None = None,
@@ -442,6 +443,86 @@ def build_app(
             return ok({"brief": text})
         except LedgerError as exc:
             return err(exc.code, exc.message)
+
+    if evidence_enabled:
+
+        @server.tool()
+        async def evidence_sync(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request], request_id: str, work_item: str
+        ) -> dict[str, Any]:
+            """Orchestrator only. Read versioned requirements from the configured ticket."""
+            return await execute_command(ctx, "evidence_sync", request_id, {"work_item": work_item})
+
+        @server.tool()
+        async def evidence_status(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request], work_item: str
+        ) -> dict[str, Any]:
+            """Orchestrator only. Inspect one item's current requirements and proof."""
+            try:
+                caller = board_access(ctx)
+                if caller.ledger is None:
+                    raise LedgerError("unavailable", "the project ledger is unavailable")
+                return ok(await caller.ledger.evidence_status(caller.identity.role, work_item))
+            except LedgerError as exc:
+                return err(exc.code, exc.message)
+
+        @server.tool()
+        async def evidence_release(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            request_id: str,
+            project: str,
+            lane: str,
+            environment: str,
+            release: str,
+            succeeded: StrictBool,
+        ) -> dict[str, Any]:
+            """Source lane only. Report an observed environment release without deploying."""
+            return await execute_command(
+                ctx,
+                "evidence_release",
+                request_id,
+                {
+                    "project": project,
+                    "lane": lane,
+                    "environment": environment,
+                    "release": release,
+                    "succeeded": succeeded,
+                },
+            )
+
+        @server.tool()
+        async def evidence_receipt(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            request_id: str,
+            project: str,
+            lane: str,
+            work_item: str,
+            version: StrictInt,
+            kind: str,
+            environment: str,
+            sequence: StrictInt,
+            passed: StrictBool,
+            reference: str,
+            release: str | None = None,
+            reason: str | None = None,
+        ) -> dict[str, Any]:
+            """Owner lane only. Record a check, with its release and a reason on failure."""
+            args: dict[str, Any] = {
+                "project": project,
+                "lane": lane,
+                "work_item": work_item,
+                "version": version,
+                "kind": kind,
+                "environment": environment,
+                "sequence": sequence,
+                "passed": passed,
+                "reference": reference,
+            }
+            if release is not None:
+                args["release"] = release
+            if reason is not None:
+                args["reason"] = reason
+            return await execute_command(ctx, "evidence_receipt", request_id, args)
 
     if pickup_enabled:
 

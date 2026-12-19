@@ -208,6 +208,7 @@ class CheckKey:
 
 
 class EvidenceStore(Protocol):
+    async def outstanding(self, after: str) -> tuple[str, ...]: ...
     async def current(self, work_item: str) -> Requirements | None: ...
     async def add(self, definition: Requirements) -> None: ...
     async def tracked(
@@ -229,6 +230,7 @@ class Evidence:
         self.uow = uow
         self.store = store
         self.policy = policy
+        self._holders: dict[str, list[str]] | None = None
 
     async def _lane(self, lane: str) -> Lane | None:
         current = await self.uow.find_lane(lane)
@@ -243,33 +245,35 @@ class Evidence:
         if not current or self.uow.role != f"worker:{current.worker}":
             raise LedgerError("forbidden", "evidence requires the current worker of the lane")
 
-    async def _owner(self, check: Check) -> Lane | None:
-        lane = await self.uow.find_route(check.route)
+    async def _owner(self, route: str) -> Lane | None:
+        lane = await self.uow.find_route(route)
         return await self._lane(lane) if lane else None
 
-    async def _assignment(self, work_item: str) -> Lane | None:
+    async def _assignments(self) -> dict[str, list[str]]:
         """Match lane_start, including finished lanes that still hold unpushed work."""
         if policy := self.uow.claim_policy:
             from plotroom.core.claim_release import held_assignments
 
-            holders = await held_assignments(self.uow, policy)
-            assigned = holders.get(issue_key(policy.repository, work_item), [])
-        else:
-            from plotroom.core.lanes import lane_finished
+            return await held_assignments(self.uow, policy)
+        from plotroom.core.lanes import lane_finished
 
-            repo = self.policy.repository
-            key = issue_key(repo, work_item)
-            candidates = {
-                lane
-                for ref, lanes in (await self.uow.work_item_holders()).items()
-                if issue_key(repo, ref) == key
-                for lane in lanes
-            }
-            finished = {lane for lane in candidates if await lane_finished(self.uow, lane)}
-            vetoes: set[tuple[str, str]] = await self.uow.saved_vetoes() if finished else set()
-            assigned = [
-                lane for lane in candidates if lane not in finished or (lane, key) in vetoes
-            ]
+        holders = await self.uow.work_item_holders()
+        candidates = {lane for lanes in holders.values() for lane in lanes}
+        finished = {lane for lane in candidates if await lane_finished(self.uow, lane)}
+        vetoes: set[tuple[str, str]] = await self.uow.saved_vetoes() if finished else set()
+        assignments: dict[str, list[str]] = {}
+        for ref, lanes in holders.items():
+            key = issue_key(self.policy.repository, ref)
+            assigned = assignments.setdefault(key, [])
+            for lane in lanes:
+                if lane not in assigned and (lane not in finished or (lane, key) in vetoes):
+                    assigned.append(lane)
+        return assignments
+
+    async def _assignment(self, work_item: str) -> Lane | None:
+        if self._holders is None:
+            self._holders = await self._assignments()
+        assigned = self._holders.get(issue_key(self.policy.repository, work_item), [])
         return await self._lane(assigned[0]) if len(assigned) == 1 else None
 
     async def track(self, definition: Requirements) -> None:
@@ -331,7 +335,7 @@ class Evidence:
         )
         if not check:
             raise LedgerError("invalid", "unknown check or environment")
-        owner = await self._owner(check)
+        owner = await self._owner(check.route)
         if not owner or owner.id != receipt.lane:
             raise LedgerError("forbidden", "only the current check owner can report evidence")
         if not await self._qualifies(check, receipt.release):
@@ -342,10 +346,10 @@ class Evidence:
                 return
             if receipt.sequence <= prior.receipt.sequence:
                 raise LedgerError("conflict", "the receipt needs a higher sequence")
-            if prior.receipt.release in self.policy.order and not self.policy.qualifies(
-                receipt.release, prior.receipt.release
-            ):
-                raise LedgerError("conflict", "cannot replace newer proof with an older release")
+            if not self.policy.qualifies(receipt.release, prior.receipt.release):
+                raise LedgerError(
+                    "conflict", "cannot replace proof with an older release or one of unknown order"
+                )
         proof = Proof(receipt, self.uow.role, format_time(self.uow.now()))
         await self.store.record(proof)
         await self._publish(key, check, proof)
@@ -358,7 +362,7 @@ class Evidence:
             return {"work_item": work_item, "state": "untracked"}
         checks: list[dict[str, Any]] = []
         for check in definition.checks:
-            owner = await self._owner(check)
+            owner = await self._owner(check.route)
             key = CheckKey(work_item, definition.version, check.kind, check.environment)
             proof = await self.store.latest(key, self.policy.project)
             state = await self._state(check, proof)
@@ -382,12 +386,27 @@ class Evidence:
     async def _state(self, check: Check, proof: Proof | None) -> str:
         if proof and not proof.receipt.passed:
             return "gap"
-        if proof and await self._qualifies(check, proof.receipt.release):
+        if (
+            proof
+            and await self.uow.find_route(check.route) == proof.receipt.lane
+            and await self._qualifies(check, proof.receipt.release)
+        ):
             return "passed"
         return "needs_evidence"
 
+    async def refresh_recipients(self) -> None:
+        """Lane activity can only redirect outstanding items. Skip historical proof."""
+        self._holders = None
+        after = ""
+        while refs := await self.store.outstanding(after):
+            for ref in refs:
+                if definition := await self.store.current(ref):
+                    await self._refresh(definition)
+            after = refs[-1]
+
     async def reconcile(self, *, environment: str | None = None, route: str | None = None) -> None:
         """Refresh on startup, a route or lane change, or a successful release. Never poll."""
+        self._holders = None
         after = ""
         while refs := await self.store.tracked(after, environment, route):
             for ref in refs:
@@ -429,23 +448,77 @@ class Evidence:
             )
         else:
             release = await self._released(check.environment)
-            if not self.policy.qualifies(release, check.minimum_release):
+            floor = proof.receipt.release if proof else check.minimum_release
+            if not self.policy.qualifies(
+                release, check.minimum_release
+            ) or not self.policy.qualifies(release, floor):
                 await self._clear(key)
                 return
-            recipient = await self._owner(check)
+            recipient = await self._owner(check.route)
             kind = REQUEST if recipient else MISSING
             # Preserve the first eligible release (and any snooze) across later successes.
             # A changed order or source can invalidate that original request on restart.
             first = await self.store.requested(key)
-            if first and await self._qualifies(check, first):
+            if (
+                first
+                and self.policy.qualifies(first, floor)
+                and await self._qualifies(check, first)
+            ):
                 release = first
             else:
                 await self.store.request(key, release)
             context["release"] = release
+            if proof:
+                context["previous_sequence"] = proof.receipt.sequence
         role = f"worker:{recipient.worker}" if recipient else "orchestrator"
         context["lane"] = recipient.id if recipient else None
-        await self._clear(key, keep=kind)
+        if kind == GAP:
+            await self.uow.clear_item(REQUEST.name, key.subject)
+            if await self._owner(check.route):
+                await self.uow.clear_item(MISSING.name, key.subject)
+            else:
+                await self.uow.raise_item(
+                    MISSING.name,
+                    key.subject,
+                    "orchestrator",
+                    {**asdict(key), **asdict(check), "lane": None},
+                )
+        else:
+            await self._clear(key, keep=kind)
         current = await self.uow.active_item(kind.name, key.subject)
         if current and (current.role != role or current.context.get("lane") != context["lane"]):
             await self.uow.clear_item(kind.name, key.subject)
         await self.uow.raise_item(kind.name, key.subject, role, context)
+
+
+async def sync_requirements(
+    uow: UnitOfWork, args: dict[str, Any], *, policy: EvidencePolicy
+) -> dict[str, Any]:
+    evidence = Evidence(uow, uow.evidence, policy)
+    if definition := uow.evidence_definition:
+        await evidence.track(definition)
+    elif await uow.evidence.current(args["work_item"]):
+        raise LedgerError(
+            "conflict", "tracked ticket has no evidence block, keeping prior requirements"
+        )
+    return await evidence.status(args["work_item"])
+
+
+async def observe_release(
+    uow: UnitOfWork, args: dict[str, Any], *, policy: EvidencePolicy
+) -> dict[str, Any]:
+    evidence = Evidence(uow, uow.evidence, policy)
+    return {"advanced": await evidence.observe(Release(**args))}
+
+
+async def record_receipt(
+    uow: UnitOfWork, args: dict[str, Any], *, policy: EvidencePolicy
+) -> dict[str, Any]:
+    evidence = Evidence(uow, uow.evidence, policy)
+    receipt = Receipt(**args)
+    await evidence.record(receipt)
+    return {
+        "work_item": receipt.work_item,
+        "version": receipt.version,
+        "sequence": receipt.sequence,
+    }

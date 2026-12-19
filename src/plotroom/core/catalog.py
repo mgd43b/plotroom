@@ -50,6 +50,13 @@ from plotroom.core.commands import Command, CommandRegistry
 from plotroom.core.conflicts import REMERGE, WARNING
 from plotroom.core.deploy_window import freeze, unfreeze
 from plotroom.core.events import EventKind, EventRegistry, FieldSpec
+from plotroom.core.evidence import (
+    EVIDENCE_ITEMS,
+    EvidencePolicy,
+    observe_release,
+    record_receipt,
+    sync_requirements,
+)
 from plotroom.core.github import PR_FIELDS, PR_KINDS
 from plotroom.core.github_projection import GITHUB_FIELDS, REPOSITORY
 from plotroom.core.human_queue import DECISION_FIELDS, decide
@@ -141,6 +148,7 @@ class Catalog:
     shared_workers: frozenset[str] = frozenset()  # one token, many sessions: scoped by branch
     read_roles: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
     pickup: PickupSettings | None = None
+    evidence: EvidencePolicy | None = None
     delivery_routes: Mapping[str, DeliveryRoute] = field(default_factory=lambda: {})
 
     def register_item(self, kind: ItemKind) -> None:
@@ -566,6 +574,49 @@ def build_catalog(
         Command("outbox_done", (FieldSpec("act_id", "str"),), complete_outbox), rules=drain
     )
     return catalog
+
+
+def register_evidence(catalog: Catalog, evidence: EvidencePolicy) -> Catalog:
+    lane = FieldSpec("lane", "str")
+    orchestrator = (WriterRule("orchestrator"),)
+    for item_kind in EVIDENCE_ITEMS:
+        catalog.register_item(item_kind)
+    worker = WriterRule("worker", partial(owns_worker_lane, shared_workers=catalog.shared_workers))
+    work = FieldSpec("work_item", "str")
+    common = (FieldSpec("project", "str"), lane, FieldSpec("environment", "str"))
+    catalog.commands.register(
+        Command("evidence_sync", (work,), partial(sync_requirements, policy=evidence)),
+        rules=orchestrator,
+    )
+    catalog.commands.register(
+        Command(
+            "evidence_release",
+            (*common, FieldSpec("release", "str"), FieldSpec("succeeded", "bool")),
+            partial(observe_release, policy=evidence),
+            lane_scoped=True,
+        ),
+        rules=(worker,),
+    )
+    catalog.commands.register(
+        Command(
+            "evidence_receipt",
+            (
+                *common,
+                work,
+                FieldSpec("version", "int"),
+                FieldSpec("kind", "str"),
+                FieldSpec("sequence", "int"),
+                FieldSpec("passed", "bool"),
+                FieldSpec("reference", "str"),
+                FieldSpec("release", "str", required=False),
+                FieldSpec("reason", "str", required=False),
+            ),
+            partial(record_receipt, policy=evidence),
+            lane_scoped=True,
+        ),
+        rules=(worker,),
+    )
+    return replace(catalog, evidence=evidence)
 
 
 def register_pickup(catalog: Catalog, pickup_policy: PickupPolicy, board: str | None) -> Catalog:

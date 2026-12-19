@@ -3,14 +3,14 @@ title: Track evidence by work item and release
 type: feature
 ticket: 95
 created: '2026-12-19'
-status: in-progress
+status: built
 baseline_revision: '0d3c78014a8e9f864c9a4af3f4d48a9d49ba6e91'
 route: full
 route_source: auto
 risk: high
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick, adversarial]
 review_loop_iteration: 0
 context: [AGENTS.md, _bmad-output/initiative-a-larger-setup/tickets/epic-item-evidence/tickets/story-track-evidence-by-work-item-and-release.md]
 ---
@@ -49,9 +49,9 @@ A PR checklist cannot show whether a work item has all its proof across environm
 ## Tasks & Acceptance
 
 - [x] Write failing cases in `tests/test_evidence.py` and build `core/evidence.py` for typed requirements, version checks, ordered releases, owner proof and board transitions.
-- [ ] Add `adapters/store_sqlite/evidence_sql.py` and a chained migration for requirements, receipts, release observations and request keys. Wire `ports/store.py`, `core/unit_of_work.py` and `adapters/store_sqlite/ledger_sql.py`. Exercise populated backup and upgrade in `tests/test_migrations.py`.
-- [ ] Register opt-in settings and tools in `app/{config,serve}.py`, `core/{catalog,ledger}.py` and `adapters/mcp/server.py`. Reconcile owner changes and restart. Test HTTP and stdio.
-- [ ] Update `README.md`, `docs/{features,tools}.md`, migration guidance and story status. Review adversarially.
+- [x] Add `adapters/store_sqlite/evidence_sql.py` and a chained migration for requirements, receipts, release observations and request keys. Wire `ports/store.py`, `core/unit_of_work.py` and `adapters/store_sqlite/ledger_sql.py`. Exercise populated backup and upgrade in `tests/test_migrations.py`.
+- [x] Register opt-in settings and tools in `app/{config,serve}.py`, `core/{catalog,ledger}.py` and `adapters/mcp/server.py`. Reconcile owner changes and restart. Test HTTP and stdio.
+- [x] Update `README.md`, `docs/{features,tools}.md`, migration guidance and story status. Review adversarially.
 
 Given mixed requirements, when releases and receipts replay after restart, then only the correct owners see outstanding work, and the orchestrator can inspect each item's current proof.
 
@@ -68,9 +68,27 @@ Work in two stages. Until the coordinator confirms story 93 has landed, implemen
 - A failing reassignment test exposed that a finished lane and its replacement may both name one issue. Gap routing now accounts for checklist completion, held claims and unpushed work. Removed workers cannot receive new requests or record receipts.
 - Baseline checks covered 31 existing checklist, route, run and transport cases. The default-off fixture preserves the ordinary checklist, route, run event and empty board. Integration still needs both transports, migration and full-suite verification.
 
+- Integrated after merging main with story 93. Migration `0037` follows `0036`. Replaced the temporary schema and private transaction access with the migrated store and public port.
+- The first full run found eight failures because disabled projects received a new catalog keyword. Registering evidence only on enabled projects preserved the existing builder contract. The corrected suite passed all 3,860 cases, including the transport, upgrade and default-off checks.
+- A pass stays bound to its routed lane. Reassignment retains provenance and requests new proof. Disabled projects retire old board items and register no evidence kinds.
+
+- Final verification after review patches passed all 3,863 tests on Python 3.14, including 70 evidence, transport and migration cases. Ruff, formatting, Pyright for 3.14 and 3.15, dependency boundaries and whitespace checks passed. Live comparison remains for the verification lane after release.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Seven findings across two reviews. Four high and three medium. All patched, none deferred.
+
+| Review | Verdict | Evidence and patch |
+|---|---|---|
+| Quick | High | A request first unlocked at v9 could be reassigned after a v10 pass with a release the writer rejected. Apply the previous receipt floor to rerouting. |
+| Quick | High | Removing v10 allowed a v9 correction after a v10 failure. Refuse incomparable replacements. |
+| Quick | Medium | The gap path cleared the missing route even though no lane could correct the check. Preserve the gap and independently flag the missing owner. |
+| Quick | Medium | Lane activity read all open items and reloaded holders per gap. Page outstanding references and share assignment lookups across the refresh. |
+| Adversarial | High | The reroute test reproduced the stale v9 request. It now accepts the replacement owner's proof at v10. |
+| Adversarial | High | The restart test reproduced a lost failure with incomplete ordering. The failed receipt now survives. |
+| Adversarial | Medium | An archived owner suppressed escalation. A 66-item fixture now verifies both the assigned gap and the missing route through reassignment. |
 
 ## Design Notes
 

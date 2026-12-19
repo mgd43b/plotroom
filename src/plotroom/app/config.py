@@ -29,6 +29,7 @@ from plotroom.adapters.github.webhook import webhook_secret_name
 from plotroom.adapters.openrouter import OpenRouterRun
 from plotroom.core.briefs import BriefSettings
 from plotroom.core.events import LedgerError, format_time
+from plotroom.core.evidence import EvidencePolicy
 from plotroom.core.github import valid_git_sha
 from plotroom.core.kodus_review import KodusReviewPolicy, OpeningHeadAttestation
 from plotroom.core.merge_gate import (
@@ -173,6 +174,7 @@ class Config:
     lane_idle_minutes: int = 15
     action_attempts: int = 3
     wait_cap: int = 240
+    evidence: Mapping[str, EvidencePolicy] = field(default_factory=lambda: {})
     pickup: Mapping[str, PickupPolicy] = field(default_factory=lambda: {})
     watchers: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: {})
     switchboards: Mapping[str, SwitchboardConfig] = field(default_factory=lambda: {})
@@ -288,6 +290,7 @@ def load_config(
         workers=workers,
         shared_workers=shared_workers,
         ticket_trees=_ticket_trees(projects, raw.get("projects"), base),
+        evidence=_evidence(projects, raw.get("projects"), workers, github),
         pickup=_pickup(projects, raw.get("projects")),
         watchers=_watchers(projects, raw.get("projects"), drain_sessions),
         switchboards=switchboards,
@@ -1027,6 +1030,45 @@ def _merge_gate_policy(
         )
     except OverflowError:
         raise ConfigError(f"{label}.poll_seconds is too large for the merge gate") from None
+
+
+def _evidence(
+    projects: tuple[str, ...],
+    table: Any,
+    workers: Mapping[str, frozenset[str]],
+    github: Mapping[str, GitHubConfig],
+) -> dict[str, EvidencePolicy]:
+    entries = cast("dict[str, dict[str, Any]]", table if isinstance(table, dict) else {})
+    policies: dict[str, EvidencePolicy] = {}
+    for project in projects:
+        raw = entries.get(project, {}).get("evidence")
+        if raw is None:
+            continue
+        label = f"projects.{project}.evidence"
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{label} must be a table")
+        settings = cast("dict[str, Any]", raw)
+        if set(settings) - {"order", "sources"}:
+            raise ConfigError(f"{label} has unknown settings")
+        order = settings.get("order", [])
+        sources = settings.get("sources", {})
+        if not isinstance(order, list) or not isinstance(sources, dict):
+            raise ConfigError(f"{label} expects an order array and a sources table")
+        repo = github.get(project)
+        try:
+            policies[project] = EvidencePolicy(
+                project,
+                tuple(_string(f"{label}.order", item) for item in cast("list[Any]", order)),
+                {
+                    env: _string(f"{label}.sources", lane)
+                    for env, lane in cast("dict[str, Any]", sources).items()
+                },
+                workers.get(project, frozenset()),
+                repo.repository if repo else None,
+            )
+        except ValueError as exc:
+            raise ConfigError(f"{label}: {exc}") from exc
+    return policies
 
 
 def _pickup(projects: tuple[str, ...], table: Any) -> dict[str, PickupPolicy]:

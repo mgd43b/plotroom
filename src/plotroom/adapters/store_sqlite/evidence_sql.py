@@ -14,6 +14,20 @@ class SqliteEvidence:
     def __init__(self, live: Callable[[], AsyncConnection]) -> None:
         self._live = live
 
+    async def outstanding(self, after: str) -> tuple[str, ...]:
+        # Keyset pagination remains stable when a request switches to a missing-route item.
+        rows = await self._live().execute(
+            text("""
+                SELECT DISTINCT json_extract(context, '$.work_item') AS ref
+                FROM next_items WHERE state != 'closed'
+                  AND kind IN ('evidence_request', 'evidence_gap', 'evidence_route_missing')
+                  AND json_extract(context, '$.work_item') > :after
+                ORDER BY ref LIMIT 64
+            """),
+            {"after": after},
+        )
+        return tuple(rows.scalars())
+
     async def current(self, work_item: str) -> Requirements | None:
         rows = (
             await self._live().execute(

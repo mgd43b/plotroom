@@ -332,6 +332,9 @@ published separately, so the version it runs can be behind the latest release.
 - [Stacked train advice](docs/features.md#stacked-trains) is opt-in per project. The clerk or
   orchestrator can check an ordered candidate against its tested base and recover the queue
   after a failure. Landing is simulated only in fixtures. Live verification is pending.
+- [Work-item evidence](docs/features.md#work-item-evidence) is opt-in per project. Releases
+  unlock requests for individual checks. Failed checks return to the assigned lane, and a pass
+  requires every current receipt. Live verification is pending.
 - **Not done yet:** Plotroom's own merges and branch updates run only against test fixtures, and
   this repository's own clerk doesn't run on Plotroom yet. The details are below.
 
