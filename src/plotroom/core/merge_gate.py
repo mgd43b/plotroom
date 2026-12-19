@@ -122,6 +122,7 @@ class GateSnapshot:
     commit_statuses: GitHubResource | None = None
     detail_capacity_exceeded: bool = False
     poll_cycle: GitHubResource | None = None
+    textual_conflicts: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,11 @@ class GateVerdict:
     as_of_is: str = GATE_AS_OF_IS
     as_of_input: str | None = None
     inputs: tuple[GateInput, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class AdvisedGateVerdict(GateVerdict):
+    textual_conflicts: dict[str, Any]
 
 
 @dataclass(frozen=True)

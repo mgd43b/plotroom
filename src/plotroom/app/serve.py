@@ -25,6 +25,7 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from plotroom.adapters.claude_desktop import ClaudeDesktopReader
 from plotroom.adapters.embedding_http import HttpEmbedder
+from plotroom.adapters.git_conflicts import GitConflicts
 from plotroom.adapters.github import (
     GITHUB_API,
     GitHubCredential,
@@ -647,6 +648,9 @@ class Daemon:
             wait_cap=self._config.wait_cap,
             github_repository=repository,
             merge_gate_policy=github.merge_gate_policy if github is not None else None,
+            conflict_checker=GitConflicts(github.conflict_mirror)
+            if github and github.conflict_mirror
+            else None,
             github_tree_path=remote_tree[0] if remote_tree is not None else None,
             session_workers=desktop.sessions if desktop is not None else None,
             drain_enabled=project_id in self._config.drain_sessions,
@@ -709,6 +713,8 @@ class Daemon:
             )
             inputs.append(intake.run)
         if github is not None:
+            if github.conflict_mirror:
+                inputs.append(project.ledger.follow_conflicts)
             credential: GitHubCredential
             if github.app is not None:
                 app = github.app

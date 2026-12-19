@@ -122,6 +122,7 @@ class GitHubConfig:
     webhook_secret_file: Path | None = None
     webhook_secret_ref: str | None = None
     ghes_origin: str | None = None
+    conflict_mirror: Path | None = None
 
     def __post_init__(self) -> None:
         if self.ghes_origin is not None:
@@ -769,6 +770,9 @@ def _github_projects(
             webhook_file,
             webhook_ref,
             ghes_origin,
+            base / expand_path(f"{label}.conflict_mirror", settings["conflict_mirror"])
+            if "conflict_mirror" in settings
+            else None,
         )
     return configured
 

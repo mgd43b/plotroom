@@ -28,7 +28,8 @@ a kind it does not know is refused with the list of item kinds. The item kinds a
 `clerk_import_bind_trigger`, `clerk_import_review_pull`, `clerk_import_skipped_pull`,
 `duplicate_lane_pr`, `failed_action`, `flake_candidate`, `idle_worker`, `inbound_message`,
 `lane_merge_unrouted`, `lane_merged`, `lane_waiting`, `main_red`, `main_unverified`,
-`merge_ready`, `merge_refusal`, `outside_gate_merge`, `pr_claim_overlap`, `route_missing`,
+`merge_ready`, `merge_refusal`, `outside_gate_merge`, `pr_claim_overlap`, `remerge_now`, `route_missing`,
+`textual_conflict`,
 `ticket_tree_move`, `trigger_notification` and `watcher_not_running`.
 `wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
 so a fresh chat picks up where the last one stopped.
@@ -45,6 +46,23 @@ the owning worker, or to the orchestrator for a PR no lane owns. During a deploy
 `freeze` makes `merge_gate` refuse every PR until `unfreeze`. Like every verdict, that is
 advice: it does not stop anyone from merging outside the gate. A fixture branch update that a
 freeze stops before it is sent goes out after `unfreeze`.
+
+With [textual conflict advice](features.md#textual-conflict-advice) enabled, `merge_gate(pr)`
+adds `textual_conflicts` with `total`, `offset` and up to ten `comparisons`, conflicts first.
+Use `conflict_offset=10` for the next page. Each result is `clean`, `conflict` or `unknown`.
+A queued collision names the candidate SHA and its ordered `members`. These predictions do
+not change the verdict. The comparison with the default branch is separate from rule 4.
+
+`lane_start` includes known `textual_conflicts` for a matching lane. Later collisions appear in
+`next(kind="textual_conflict")` with a summary per lane and one for PRs without a lane. Each
+summary lists all affected `prs`, the `total` conflict count and up to ten comparisons. A new
+pair wakes a snoozed summary even if the preview stays the same. The clerk or orchestrator can
+page through the remaining conflicts with `merge_gate` for each affected PR.
+
+When a colliding PR lands, `next(kind="remerge_now")` names the updated default branch, its tip
+and the landing SHA. Each waiting PR gets one item per landing SHA, even when several PRs land
+together. A new tip hides the item until Plotroom verifies the landing again, then the same item
+shows the current tip. Acknowledged items stay closed. Closing a PR without merging gives no prompt.
 
 *How old a verdict's evidence is:* `as_of` is the oldest observation among the verdict's inputs.
 It is not the age of all of them, and an input is counted whether or not a rule got to it: a

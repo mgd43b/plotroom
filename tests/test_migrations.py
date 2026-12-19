@@ -1376,3 +1376,31 @@ async def test_guardrail_upgrade_preserves_existing_ledger_and_enables_budgets_a
     finally:
         await ledger.stop()
         await store.close()
+
+
+async def test_textual_conflict_upgrade_preserves_populated_ledger_and_backup(
+    tmp_path: Path,
+) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-conflicts", "0032"))
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute(
+                "INSERT INTO lanes (id, worker, work_items, branch, state) VALUES ('lane', 'dev', '[]', 'work', 'active')"
+            )
+        await store.migrate()
+        assert await store.revision() == head_revision()
+        [backup] = (tmp_path / "migration-backups").glob("demo.db.pre-migration-*.bak")
+        for path in (backup, store.path):
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT id FROM lanes").fetchall() == [("lane",)]
+                if path == backup:
+                    assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
+                        "0032",
+                    )
+                else:
+                    for table in ("conflict_comparisons", "conflict_pending", "conflict_landings"):
+                        assert not db.execute(f"SELECT * FROM {table}").fetchall()
+    finally:
+        await store.close()

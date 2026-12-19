@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from contextlib import AbstractAsyncContextManager
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from plotroom.core.actions import Action, QueuedAction
 from plotroom.core.claims import Claim
@@ -14,6 +14,7 @@ from plotroom.core.github_projection import GitHubResource
 from plotroom.core.lanes import Lane
 from plotroom.core.next_items import Item
 from plotroom.core.pulls import PullListing
+from plotroom.ports.conflicts import Candidate, Comparison, Landing, Result
 from plotroom.ports.work_items import WorkItem
 
 if TYPE_CHECKING:
@@ -30,6 +31,36 @@ if TYPE_CHECKING:
     from plotroom.core.worker_ci import OwnedJobLog, PullCi
 
 type Board = tuple[int, list[Item], dict[str, int], list[Lane]]
+
+
+class ConflictReader(Protocol):
+    async def open_pulls(self, repository: str) -> tuple[PullRequest, ...]: ...
+    async def github_resource(
+        self, repository: str, resource: str, scope: str
+    ) -> GitHubResource | None: ...
+    async def conflict_candidate(self, repo: str) -> Candidate | None: ...
+    async def conflict_cache(self, repo: str, pr: int | None) -> dict[tuple[int, int], Result]: ...
+    async def pending_landings(self, repo: str, offset: int, limit: int) -> list[Landing]: ...
+
+
+@runtime_checkable
+class ConflictWriter(ConflictReader, Protocol):
+    async def set_candidate(
+        self, repo: str, value: Candidate | None, *, withdraw: bool = False
+    ) -> None: ...
+    async def prune_conflicts(self, repo: str, branch: str, tip: str, queue: str) -> None: ...
+    async def save_comparisons(self, repo: str, rows: list[tuple[Comparison, Result]]) -> None: ...
+    async def conflict_warnings(self, repo: str) -> list[tuple[int, list[int]]]: ...
+    async def claim_landing(self, repo: str, landing: Landing) -> bool: ...
+
+
+@runtime_checkable
+class ConflictStore(Protocol):
+    def conflict_reader(self) -> AbstractAsyncContextManager[ConflictReader]: ...
+
+    async def read_merge_gate(
+        self, repository: str | None, number: int, *, conflict_offset: int | None = None
+    ) -> GateSnapshot: ...
 
 
 class Transaction(Protocol):
