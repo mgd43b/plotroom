@@ -45,6 +45,8 @@ The original implementation failed five cases. Scope each filtered alias and mis
 - Medium, patched. Keep complete data beside an explicit alias error. Omit the field only on a silent retry.
 - Extended coverage to missing repositories and errors without paths. The focused suite passed 105 cases.
 
+- Combined adversarial review. Preserve the field diagnosis alongside transport failures. Handle incomplete connections, thread fields, malformed review times, malformed envelopes and standalone HTTP responses. Exercise pathless errors with complete data, individual review fields, subset recovery and PR closure. Closed PRs leave the active failure set.
+
 ## Verification
 
 - `uv run --frozen python -m pytest -q tests/test_github_ghes.py tests/test_github_scale.py`

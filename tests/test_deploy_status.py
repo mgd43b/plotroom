@@ -21,7 +21,7 @@ from plotroom.core.events import format_time
 from plotroom.core.github import DETAILS
 from plotroom.core.github_projection import MAIN
 from plotroom.core.ledger import Ledger
-from plotroom.core.reports import DEPLOY_STATUS, deploy_fields
+from plotroom.core.reports import DEPLOY_STATUS
 from test_lanes import lane_client
 
 REPO = "fixture/repo"
@@ -309,9 +309,9 @@ async def test_every_trigger_fires_for_each_valid_status_on_a_mixed_page(
             ]
             assert warnings == [
                 "GitHub deployment status row was invalid: expected an object (2 this poll)",
+                "GitHub deployment status row was invalid: expected a string (1 this poll)",
                 "GitHub deployment status row was invalid: unsupported deployment state "
                 "<redacted> (1 this poll)",
-                "GitHub deployment status row was invalid: expected a string (1 this poll)",
             ]
             await poll_deployments(ledger, api, client, "fixture", format_time(clock.now()))
             events = await ledger.events_after(0)
@@ -462,8 +462,10 @@ async def test_status_history_read_error_retries_same_page(deploy_store: SqliteS
     assert status_pages == [1, 2, 1, 3, 1, 3, 1, 4]
 
 
+@pytest.mark.parametrize("latest", ["pending", "waiting", "active", "future_state"])
 async def test_pending_deployments_rotate_after_leaving_the_newest_set_and_restart(
     deploy_store: SqliteStore,
+    latest: str,
 ) -> None:
     cycle = 0
     requests: list[str] = []
@@ -479,7 +481,11 @@ async def test_pending_deployments_rotate_after_leaving_the_newest_set_and_resta
         identifier = int(path.split("/")[2])
         if identifier == 2 and cycle == 0:
             return httpx.Response(200, json=[])
-        waiting = (identifier == 1 and cycle < 2) or (identifier == 3 and cycle == 0)
+        if identifier == 3 and cycle == 0:
+            return httpx.Response(
+                200, json=[{"id": 1, "state": latest}, {"id": 3, "state": "inactive"}]
+            )
+        waiting = identifier == 1 and cycle < 2
         return httpx.Response(
             200,
             json=[{"id": 1 if waiting else 2, "state": "pending" if waiting else "success"}],
@@ -526,7 +532,7 @@ async def test_pending_deployments_rotate_after_leaving_the_newest_set_and_resta
                 and event.fields["finished"]
                 and event.fields["deployment_id"] in {1, 2, 3}
             ]
-            assert finished == [2, 3, 1]
+            assert finished == [3, 2, 3, 1]
         finally:
             await ledger.stop()
 
@@ -581,10 +587,18 @@ async def test_only_own_lane_worker_can_report_and_replay(
             assert one == repeat
             assert one["data"]["created"] is True
             assert two["data"] == {"event": one["data"]["event"], "created": False}
-            for field, value in (("environment", " "), ("sha", SHA[:8]), ("state", "unknown")):
+            for index, (field, value) in enumerate(
+                (
+                    ("environment", " "),
+                    ("sha", SHA[:8]),
+                    ("state", "unknown"),
+                    ("state", "waiting"),
+                )
+            ):
                 invalid = tool_json(
                     await worker.call_tool(
-                        "deploy_report", {**args, field: value, "request_id": field}
+                        "deploy_report",
+                        {**args, field: value, "request_id": f"invalid-{index}"},
                     )
                 )
                 assert invalid["error"]["code"] == "invalid"
@@ -619,11 +633,6 @@ async def test_only_own_lane_worker_can_report_and_replay(
     }
 
 
-def test_waiting_is_specific_to_github() -> None:
-    with pytest.raises(ValueError, match="unsupported deployment state"):
-        deploy_fields("Preview", SHA, "waiting")
-
-
 async def test_rejected_status_histogram(
     deploy_store: SqliteStore, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -636,6 +645,7 @@ async def test_rejected_status_histogram(
         "fake\nline",
         "a" * 5000,
         "https://example.com",
+        "prefix_ghp_fake",
         "ghp_fake",
         "github_pat_fake",
         "fixture",
@@ -664,13 +674,16 @@ async def test_rejected_status_histogram(
                 caplog.clear()
                 await poll_deployments(ledger, api, client, "fixture", format_time(clock.now()))
                 warnings = [r.message for r in caplog.records if r.name == "plotroom.github"]
+                assert all(
+                    not hasattr(r, "project") for r in caplog.records if r.name == "plotroom.github"
+                )
                 prefix = "GitHub deployment status row was invalid: unsupported deployment state "
                 assert warnings == [
                     prefix + "new_state (2 this poll)",
                     prefix + "future_state (1 this poll)",
-                    prefix + "<redacted> (7 this poll)",
-                    *(prefix + f"future_{i} (1 this poll)" for i in range(13)),
-                    prefix + "<other> (7 this poll)",
+                    prefix + "<redacted> (8 this poll)",
+                    *(prefix + f"future_{i} (1 this poll)" for i in range(14)),
+                    prefix + "<other> (6 this poll)",
                 ]
             events = await ledger.events_after(0)
         finally:

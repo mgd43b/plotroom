@@ -3,6 +3,8 @@ import json
 import httpx
 import pytest
 
+from fakes import FixedClock
+from plotroom.adapters.github.budget import RateBudget
 from plotroom.adapters.github.enterprise import GitHubEnterprise, rest_operation
 from plotroom.core.envelope import ok
 from plotroom.core.events import LedgerError
@@ -111,8 +113,22 @@ def degraded_host() -> GitHubEnterprise:
 @pytest.mark.parametrize("count", [0, 1, 23])
 def test_capability_failures_fit_minimum_board(count: int) -> None:
     host = degraded_host()
-    github = GitHubSummary(150, "2026-12-19T12:00:00Z", age_seconds=42, capabilities=host.report())
-    lanes = [Lane(f"lane-{i}", "fixture", (), "x" * 512) for i in range(count)]
+    spend = RateBudget(FixedClock())
+    with spend.calling("cycle"):
+        spend.start()
+    spend.progress = (140, 10)
+    github = GitHubSummary(
+        150,
+        "2026-12-19T12:00:00Z",
+        age_seconds=42,
+        capabilities=host.report(),
+        poll=spend.report() if count == 23 else None,
+        holding_until="2026-12-19T12:05:00Z" if count == 23 else None,
+        last_webhook_poll_at="2026-12-19T12:00:20Z" if count == 23 else None,
+    )
+    lanes = [
+        Lane(f"fixture-github-capability-lane-{i}", "fixture", (), "x" * 512) for i in range(count)
+    ]
     items = [
         Item("item", "fixture", "a", "a", "worker", 1, "open", 1, None, 1, {"body": "x" * 512}, ())
     ]
@@ -121,7 +137,15 @@ def test_capability_failures_fit_minimum_board(count: int) -> None:
     seen: list[str] = []
     while True:
         board = render_snapshot(
-            "demo", 1, items, counts, 256, lane_details=lanes, lane_offset=offset, github=github
+            "demo",
+            1,
+            items,
+            counts,
+            256,
+            lane_details=lanes,
+            lane_offset=offset,
+            github=github,
+            trigger_counts={"active": 1, "fired": 2} if count == 23 else None,
         )
         assert estimate_tokens(json.dumps(ok(board), ensure_ascii=False, indent=2)) <= 256
         assert board["open_prs"] == 150
@@ -133,6 +157,8 @@ def test_capability_failures_fit_minimum_board(count: int) -> None:
         assert summary["age_seconds"] == 42
         assert summary["as_of"] == github.as_of
         assert summary["capabilities"] == {"failed_operations": 10, "details_omitted": True}
+        if count == 23 and offset == 0:
+            assert "poll" not in summary  # Even compact poll detail would crowd out the first lane.
         if lanes:
             assert board["lane_details"]
             seen.extend(row["id"] for row in board["lane_details"])

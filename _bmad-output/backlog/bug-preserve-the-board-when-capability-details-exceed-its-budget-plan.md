@@ -43,6 +43,8 @@ All three minimum-budget cases returned unavailable before compaction. Reserve o
 - Low, patched. Document the startup setting and how restart clears diagnostics. The tool has no per-call budget argument.
 - All 17 focused cases passed. A separate fixture with short lanes rendered 23 identities over six pages of 229 to 253 tokens.
 
+- Combined adversarial review. Include a real poll report, rate hold, webhook timestamp and trigger counts in the paging case. The first lane must survive even when the compact poll cannot fit beside it.
+
 ## Verification
 
 - `uv run --frozen python -m pytest -q tests/test_snapshot.py tests/test_github_scale_work.py`

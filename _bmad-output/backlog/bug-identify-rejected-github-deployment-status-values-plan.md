@@ -45,6 +45,8 @@ The diagnostic-only commit preceded the state changes. Both enum replays failed 
 - Medium, patched. Retain project metadata for existing validation errors. Value-specific warnings carry only the sanitized token and count.
 - All 13 focused cases passed. No live status data was read.
 
+- Combined adversarial review. Detect embedded credential markers, separate the state count limit from malformed-row reasons and verify structured warnings omit project metadata. Exercise the worker command on both transports and scheduled follow-up after restart for ignored and unknown states. Limit the follow-up documentation to scheduled polls.
+
 ## Verification
 
 - `uv run --frozen python -m pytest -q tests/test_deploy_status.py`

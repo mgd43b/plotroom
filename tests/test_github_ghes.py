@@ -325,6 +325,14 @@ async def test_rest_version_diagnosis_needs_evidence(
     assert enterprise.report()["failures"] == {"issues": reason}
 
 
+def test_version_diagnosis_requires_the_request() -> None:
+    host = GitHubEnterprise(ORIGIN)
+    host.observe(
+        "issues", httpx.Response(410, headers={"X-GitHub-Api-Version-Selected": "2022-11-28"})
+    )
+    assert host.report()["failures"] == {"issues": "HTTP 410"}
+
+
 async def test_mismatched_rest_version_cannot_supply_evidence() -> None:
     enterprise = GitHubEnterprise(ORIGIN)
 

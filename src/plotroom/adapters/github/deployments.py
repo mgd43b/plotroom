@@ -35,6 +35,7 @@ _PENDING_DEPLOYMENTS = "deployment_pending"
 _HEAD_DEPLOYMENTS = 2
 _PENDING_BATCH = 2
 _PENDING_LIMIT = 64
+_MAX_STATE_NAMES = 16
 _SWEEP_BATCH = 8
 _READ_ERRORS = (
     GitHubUnavailable,
@@ -51,21 +52,24 @@ class _Rejects:
 
     def __init__(self) -> None:
         self._counts: Counter[tuple[str, str]] = Counter()
+        self._states: Counter[str] = Counter()
 
     def unsupported(self, state: str, token: str) -> None:
         # Only short enum tokens may reach the log. Reject even short credential prefixes.
         if (
             not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}", state)
             or token in state
-            or re.match(
+            or re.search(
                 r"gh[pousr]_|github_pat_|bearer|token_|sk-|xox[baprs]-|AKIA", state, re.IGNORECASE
             )
         ):
             state = "<redacted>"
-        key = ("deployment status row", f"unsupported deployment state {state}")
-        if key not in self._counts and len(self._counts) >= 16:
-            key = ("deployment status row", "unsupported deployment state <other>")
-        self._counts[key] += 1
+        elif (
+            state not in self._states
+            and len(self._states.keys() - {"<redacted>", "<other>"}) >= _MAX_STATE_NAMES
+        ):
+            state = "<other>"
+        self._states[state] += 1
 
     def add(self, kind: str, exc: Exception) -> None:
         # Validators raise fixed messages; a missing field is named by its key, never its value.
@@ -81,9 +85,17 @@ class _Rejects:
                 kind,
                 reason,
                 count,
-                extra=None if reason.startswith("unsupported deployment state ") else extra,
+                extra=extra,
+            )
+        for state, count in self._states.items():
+            log.warning(
+                "GitHub deployment status row was invalid: unsupported deployment state %s "
+                "(%d this poll)",
+                state,
+                count,
             )
         self._counts.clear()
+        self._states.clear()
 
 
 async def poll_deployments(

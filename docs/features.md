@@ -255,8 +255,8 @@ in lowercase. Repeated reads of a status ID on the same deployment record one ev
 | `abandoned`, `active`, `destroyed` | Ignored because they describe the deployment itself |
 | Unknown | Skipped with a per-poll count for each safe token |
 
-Only finished statuses can fire `deploy_finished`. An unreadable or ignored newest row
-keeps the deployment eligible for follow-up. Unsafe tokens are redacted and excess
+Only finished statuses can fire `deploy_finished`. In scheduled polls, an unreadable or ignored
+newest row keeps the deployment eligible for follow-up. Unsafe tokens are redacted and excess
 distinct values are grouped. The states accepted by worker reports are unchanged.
 
 ## Textual conflict advice

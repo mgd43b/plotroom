@@ -13,6 +13,7 @@ from plotroom.adapters.github import GitHubRateLimited, GitHubUnavailable
 from plotroom.adapters.github.budget import ScaleDeferred
 from plotroom.adapters.github.read import (
     GitHubReadClient,
+    GitHubReplyError,
     GitHubShapeError,
     Row,
     number,
@@ -224,6 +225,11 @@ class ScalePoll:
                 self.resume = batch[0].number
                 self.interrupted = exc
                 break
+            except GitHubReplyError, GitHubShapeError:
+                # A malformed envelope or unscoped error invalidates every alias.
+                if capabilities:
+                    capabilities.failed_summaries.update(p.number for p in batch)
+                continue
             except (
                 GitHubUnavailable,
                 httpx.RequestError,
@@ -236,26 +242,18 @@ class ScalePoll:
             for pull in batch:
                 alias = f"p{pull.number}"
                 try:
-                    summary = _summary(pull, obj(data[alias]))
+                    row = obj(data[alias])
+                    summary = _summary(pull, row)
                     result[pull.number] = summary
-                    # Recovery also needs the association fields checked later by _review_bound.
-                    # Keep this diagnostic independent of the gate and its evidence.
-                    if capabilities and review:
-                        for run in summary.checks.values():
-                            if run["app"]["databaseId"] == review.app_id:
-                                string(run["app"]["slug"])
-                                _review_matches(run)
-                                if not {"summary", "startedAt", "completedAt"} <= run.keys():
-                                    raise GitHubShapeError("missing review fields")
+                    if capabilities:
+                        _check_summary_fields(row, summary, review.app_id if review else None)
                 except _RevisionChanged:
                     # Repeating a stale conditional list must not strand a moved head.
                     self.ledger.scale_reconcile_due = True
-                except KeyError, GitHubShapeError:
-                    # Includes aliases excluded by the reader for explicit field errors.
+                except KeyError, ValueError, TypeError, OverflowError:
+                    # Includes excluded aliases, truncated connections and missing fields.
                     if capabilities:
                         capabilities.failed_summaries.add(pull.number)
-                except ValueError, TypeError, OverflowError:
-                    continue
                 else:
                     if capabilities:
                         capabilities.failed_summaries.discard(pull.number)
@@ -471,6 +469,23 @@ class ScalePoll:
         self.progress()
         if self.interrupted:
             raise self.interrupted
+
+
+def _check_summary_fields(row: Row, summary: Summary, review_app: int | None) -> None:
+    """Check fields used outside the digest before clearing a diagnostic, independently of reuse."""
+    for thread in rows(obj(row["reviewThreads"])["nodes"]):
+        string(thread["path"])
+        if thread["line"] is not None:
+            number(thread["line"])
+    for run in summary.checks.values():
+        if run["app"]["databaseId"] == review_app:
+            string(run["app"]["slug"])
+            _review_matches(run)
+            if not {"summary", "startedAt", "completedAt"} <= run.keys():
+                raise GitHubShapeError("missing review fields")
+            if run["status"] == "COMPLETED":
+                datetime.fromisoformat(string(run["startedAt"]))
+                datetime.fromisoformat(string(run["completedAt"]))
 
 
 def _review_matches(run: Row) -> list[list[int | str]]:

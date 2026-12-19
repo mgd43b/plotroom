@@ -69,7 +69,9 @@ class GitHubEnterprise:
     def report(self) -> dict[str, Any]:
         failures = {name: reason for (name, _), reason in self._failures.items()}
         if self.failed_summaries:
-            failures.setdefault(SCALE_PULLS, "GraphQL field unavailable")
+            field = "GraphQL field unavailable"
+            transport = failures.get(SCALE_PULLS)
+            failures[SCALE_PULLS] = f"{transport}, {field}" if transport else field
         return {
             "host": self.origin.removeprefix("https://"),
             "enterprise_version": self._version,
@@ -109,10 +111,11 @@ class GitHubEnterprise:
             self.failure(operation, "authentication", scope)
         elif not graphql and status in (400, 410):
             # Neither status alone proves a version mismatch.
-            requested = (
-                response.request.headers.get("X-GitHub-Api-Version") if valid_version else None
-            )
-            mismatch = requested and selected != requested
+            try:
+                requested = response.request.headers.get("X-GitHub-Api-Version")
+            except RuntimeError:  # A standalone response has no request to compare.
+                requested = None
+            mismatch = valid_version and requested and selected != requested
             self.failure(
                 operation, "unsupported API version" if mismatch else f"HTTP {status}", scope
             )

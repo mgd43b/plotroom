@@ -704,9 +704,6 @@ class GitHubReadClient:
             repository = obj(obj(document["data"])["repository"])
             actual = string(repository["nameWithOwner"])
         except KeyError, GitHubShapeError:
-            # Without a usable repository or path the entire batch is affected.
-            if self.capabilities:
-                self.capabilities.failed_summaries.update(numbers)
             raise GitHubReplyError("GitHub pull summaries unavailable") from None
         if actual.lower() != self.repository.lower():
             raise GitHubReplyError("GitHub returned a different repository")
