@@ -95,6 +95,12 @@ operation report until that PR returns a complete summary, even if the batches c
 HTTP 400 and 410 alone do not establish a version mismatch. Check the selected REST
 version before changing configuration.
 
+If the board cannot fit the full report alongside a lane identity, the capabilities
+section gives the number of `failed_operations` and sets `details_omitted` to true.
+Several affected PRs can count as one failed operation. To fit more detail in future
+snapshots, raise the top-level `snapshot_budget` setting. Restarting clears the report,
+so failures appear again only when a new read observes them.
+
 The event log binds a project to its origin. Older GitHub history without a binding belongs
 to github.com. Use a separate, fresh project for loopback fixtures too.
 Changing the host or port makes the project unavailable before polling or credential resolution.
