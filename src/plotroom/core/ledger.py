@@ -33,6 +33,7 @@ from plotroom.core.events import (
     is_json,
     validate_fields,
 )
+from plotroom.core.evidence import EVIDENCE_ITEMS, Evidence, Requirements, read_requirements
 from plotroom.core.github import (
     PULL_REQUESTS,
     SNAPSHOT_HEALTH,
@@ -179,6 +180,7 @@ class Ledger:
         self._search = search
         self._semantic_search = semantic_search
         self._catalog = catalog
+        self.evidence_source: WorkItemSource | None = None
         self._clock = clock
         self._writer = ProjectWriter(store)
         self.watchers = Watchers(watcher_roles)
@@ -339,6 +341,24 @@ class Ledger:
 
             await self.run("system", clear)
 
+    async def evidence_status(self, role: str, work_item: str) -> dict[str, Any]:
+        policy = self._catalog.evidence
+        if not policy:
+            raise LedgerError("unavailable", "evidence tracking is disabled")
+        if role != "orchestrator":
+            raise LedgerError("forbidden", "only the orchestrator may inspect work-item proof")
+        validate_identity(work_item, "work_item")
+
+        async def read(tx: Transaction) -> dict[str, Any]:
+            uow = UnitOfWork(tx, self._catalog.events, self._clock, role=role)
+            return await Evidence(uow, uow.evidence, policy).status(work_item)
+
+        return await self._writer.submit(read)
+
+    async def _refresh_evidence(self, uow: UnitOfWork) -> None:
+        if policy := self._catalog.evidence:
+            await Evidence(uow, uow.evidence, policy).refresh_recipients()
+
     def _train_queue(self, uow: UnitOfWork) -> TrainQueue:
         if not self.train_limits or not self.github_repository:
             raise LedgerError("unavailable", "train tracking is disabled")
@@ -475,6 +495,12 @@ class Ledger:
         """Materialize conflicts from facts already stored before the daemon opened."""
 
         async def restore(uow: UnitOfWork) -> None:
+            if evidence := self._catalog.evidence:
+                await Evidence(uow, uow.evidence, evidence).reconcile()
+            else:
+                for kind in EVIDENCE_ITEMS:
+                    for subject in await uow.active_item_subjects(kind.name):
+                        await uow.clear_state_item(kind, subject)
             if WORKER_STOPPED.name in self._catalog.items and uow.supports_pickup:
                 await monitor_lanes(uow)
             if self.claim_policy:
@@ -874,6 +900,7 @@ class Ledger:
             result = await work(uow)
             await self._refresh_trains(uow)
             branches = await uow.refresh_claims(self._catalog.workers)
+            await self._refresh_evidence(uow)
             await uow.refresh_conflicts()
             await uow.refresh_overlaps(
                 self.github_repository,
@@ -919,6 +946,7 @@ class Ledger:
             if result.created and item is not None:
                 assert result.event.lane_id is not None
                 await record_item_activity(uow, result.event, result.event.lane_id, item)
+                uow.assignment_lanes.add(result.event.lane_id)
             return result
 
         return await self.run(role, record)
@@ -969,6 +997,7 @@ class Ledger:
             )
         except RecursionError:
             raise LedgerError("invalid", f"{command}: arguments are nested too deeply") from None
+        definition: Requirements | None = None
         kind = command_kind(command)
         upstream_id = f"{role}:{request_id}"
         branches: set[str] | None = None
@@ -1037,7 +1066,10 @@ class Ledger:
                         "forbidden", f"role {role!r} does not own the target of {command}"
                     )
             if receipt is not None:
-                if command in ("pickup", "worker_status", "urgent_send") and target != snapshot:
+                if (
+                    command.startswith("evidence_")
+                    or command in ("pickup", "worker_status", "urgent_send")
+                ) and target != snapshot:
                     raise LedgerError("conflict", "request_id already used for different arguments")
                 if command in ("bridge_lease", "outbox_lease"):
                     return CommandResult(await replay_lease(uow, receipt["result"]), True)
@@ -1046,6 +1078,7 @@ class Ledger:
                 return None
             if prepare is not None:
                 await prepare(uow)
+            uow.evidence_definition = definition
             result = await registered.handler(uow, copy.deepcopy(target))
             if not isinstance(result, dict) or not is_json(result):  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise TypeError(f"command {command!r} must return a JSON object")
@@ -1085,22 +1118,33 @@ class Ledger:
                     await uow.pickups.save_monitor(
                         LaneMonitor(target["lane"], target["worker"], uow.now())
                     )
+                if command in ("lane_update", "claim") and "item" in target:
+                    uow.assignment_lanes.add(target["lane"])
                 if command == "lane_update" and "item" in target:
                     await record_item_activity(
                         uow, receipt_event.event, target["lane"], target["item"]
                     )
             branches = await uow.refresh_claims(self._catalog.workers)
+            await self._refresh_evidence(uow)
             await self._refresh_merge_controller(uow)
             await self._evaluate_triggers(tx)
             return CommandResult(result, False)
 
-        if registered.preflight is not None:
+        if registered.preflight is not None or command == "evidence_sync":
             replay = await self._writer.submit(partial(in_transaction, check_only=True))
             if replay is not None:
                 return replay
             assert snapshot is not None
             try:
-                await registered.preflight(copy.deepcopy(snapshot))
+                if command == "evidence_sync":
+                    if self.evidence_source is None:
+                        raise LedgerError("unavailable", "a work-item source is not configured")
+                    definition = await read_requirements(
+                        self.evidence_source, snapshot["work_item"]
+                    )
+                else:
+                    assert registered.preflight is not None
+                    await registered.preflight(copy.deepcopy(snapshot))
             except LedgerError:
                 # A concurrent request may have committed this receipt during preflight.
                 replay = await self._writer.submit(partial(in_transaction, check_only=True))

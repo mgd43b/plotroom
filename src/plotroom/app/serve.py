@@ -81,7 +81,7 @@ from plotroom.app.sqlite_floor import floor_problem
 from plotroom.app.tokens import TokenRegistry
 from plotroom.core.actions import SWITCHBOARD_SEND
 from plotroom.core.ask_checks import DEFAULT_ASK_STALE_DAYS
-from plotroom.core.catalog import build_catalog, register_bridge, register_pickup
+from plotroom.core.catalog import build_catalog, register_bridge, register_evidence, register_pickup
 from plotroom.core.claim_release import ClaimPolicy
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.ledger import Ledger
@@ -436,6 +436,7 @@ class Daemon:
                 authenticate=TokenRegistry(config.data_dir).authenticate,
                 backup=self._backup_project if config.backup_dir is not None else None,
                 bridge_enabled=any(relay.via_bridge for relay in config.switchboards.values()),
+                evidence_enabled=bool(config.evidence),
                 pickup_enabled=bool(config.pickup),
                 trains_enabled=any(project.train_limits for project in config.github.values()),
                 unavailable=problem,
@@ -640,6 +641,8 @@ class Daemon:
                 run: binding.reservation for run, binding in openrouter_runs.items()
             },
         )
+        if evidence := self._config.evidence.get(project_id):
+            catalog = register_evidence(catalog, evidence)
         if policy := self._config.pickup.get(project_id):
             catalog = register_pickup(catalog, policy, relay.board if relay else None)
         if relay is not None and bridged:
@@ -815,6 +818,7 @@ class Daemon:
                     issue_source.milestone,
                 )
         project.work_items = work_items
+        project.ledger.evidence_source = work_items
         usage_meter = self._usage_meters.get(project_id, router_meter)
         project.runtime = ProjectRuntime(
             project.ledger,

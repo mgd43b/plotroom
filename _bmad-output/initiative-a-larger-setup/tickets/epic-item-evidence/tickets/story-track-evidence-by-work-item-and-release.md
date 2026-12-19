@@ -10,7 +10,8 @@ hitl: false
 risk: high
 tracker_id: "518"
 remote: "https://github.com/mgd43b/plotroom/issues/518"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Track evidence by work item and release

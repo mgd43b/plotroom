@@ -285,6 +285,37 @@ the caller's role, and anything not allowed is refused with `forbidden`. The obs
 `snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
 `merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.
 
+## Track work-item evidence
+
+With [evidence enabled](features.md#work-item-evidence), use the configured read-only
+ticket tree or GitHub Issues source. Use a fresh `request_id` for each write and reuse
+it only to retry that call.
+
+1. The orchestrator calls `evidence_sync(request_id, work_item)` to read the ticket.
+   A ticket without a declaration stays untracked. Removing a synced declaration or
+   changing it without a version increase leaves the prior set intact and returns an error.
+2. A source lane calls `evidence_release(request_id, project, lane, environment, release,
+   succeeded)`. Only a successful advance in the configured order unlocks requests.
+   Append new labels to the order before reporting them. Unknown labels, including arbitrary
+   SHAs, have no order. Changing the source or order rechecks eligibility at startup.
+   Keep earlier labels in the order so corrections remain comparable.
+3. The routed worker reads `next(kind="evidence_request")` and reports
+   `evidence_receipt(request_id, project, lane, work_item, version, kind, environment,
+   sequence, passed, reference, release?, reason?)`. Use a positive sequence increasing
+   per item version, kind and environment. Give a reference to the proof and a reason on
+   failure. Omit release for local checks. Otherwise report an observed successful release
+   at or above the minimum and at least as recent as the preceding receipt.
+4. The orchestrator reads `evidence_status(work_item)` for the last synced version, owners
+   and receipts. The item stays in `needs_evidence` until all checks pass. A failure takes
+   precedence, sets `gap` and returns an `evidence_gap` with the reason and reference to
+   the assigned lane, or to the orchestrator if the assignment is unclear. A newer
+   corrected receipt clears that gap.
+
+Routes seed once. Use `route` to change an owner. The new lane must supply its own proof.
+The request includes the preceding sequence when available. An eligible check without an active owner
+raises `evidence_route_missing` for the orchestrator. Acknowledging a request snoozes it.
+Only a receipt supplies proof. Ordinary run and deployment reports remain independent.
+
 ## Track urgent pickup
 
 Add this optional table to one project. The deadline is required. The retry settings shown

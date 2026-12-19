@@ -1497,3 +1497,42 @@ async def test_pickup_upgrade_preserves_ordinary_send_without_deadline(tmp_path:
                     assert not db.execute("SELECT * FROM lane_monitors").fetchall()
     finally:
         await store.close()
+
+
+async def test_evidence_upgrade_preserves_checklist_without_inferring_proof(tmp_path: Path) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-evidence", "0036"))
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute(
+                "INSERT INTO lanes(id, worker, work_items, branch, state) "
+                """VALUES ('build', 'author', '["#17"]', 'topic', 'active')"""
+            )
+            db.execute(
+                "INSERT INTO lane_checklists (lane, version, repository, branch, pr, head_sha, state) "
+                "VALUES ('build', 1, 'sample/project', 'topic', 17, ?, 'active')",
+                ("a" * 40,),
+            )
+            db.execute(
+                "INSERT INTO lane_checklist_steps VALUES ('build', 0, 'verify', 'author', 'logs', 'done')"
+            )
+        await store.migrate()
+        [backup] = (tmp_path / "migration-backups").glob("demo.db.pre-migration-*.bak")
+        for path in (backup, store.path):
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT * FROM lane_checklist_steps").fetchall() == [
+                    ("build", 0, "verify", "author", "logs", "done")
+                ]
+                assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
+                    "0036" if path == backup else head_revision(),
+                )
+                if path == backup:
+                    assert not db.execute(
+                        "SELECT name FROM sqlite_master WHERE name LIKE 'evidence_%'"
+                    ).fetchall()
+                else:
+                    for table in ("requirements", "releases", "receipts", "requests"):
+                        assert not db.execute(f"SELECT * FROM evidence_{table}").fetchall()
+    finally:
+        await store.close()
