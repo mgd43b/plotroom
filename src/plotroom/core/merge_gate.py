@@ -123,6 +123,7 @@ class GateSnapshot:
     detail_capacity_exceeded: bool = False
     poll_cycle: GitHubResource | None = None
     textual_conflicts: dict[str, Any] | None = None
+    train_member: bool = False
 
 
 @dataclass(frozen=True)
@@ -1119,4 +1120,6 @@ def evaluate_gate(
         return verdict("REFUSE", MAIN_CI_READ_EXPIRED)
     if (reason := _rule_main_tip(snapshot, policy, now)) is not None:
         return verdict("REFUSE", reason)
+    if snapshot.train_member:
+        return verdict("REFUSE", GateReason("train_member", "use train_gate for this queued PR"))
     return verdict("MERGE")

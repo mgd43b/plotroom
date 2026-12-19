@@ -384,6 +384,9 @@ class ProjectRuntime:
             raise _FixtureMergeDeferred
 
         async def dispatch(uow: UnitOfWork) -> None:
+            if uow.train_repository == repository and await uow.trains.tracked(repository, number):
+                await finish_action(uow, action, "done")
+                return
             local = self.ledger.gate_availability(await load_gate_snapshot(uow, repository, number))
             evidence = await port.merge_evidence(
                 repository=repository,

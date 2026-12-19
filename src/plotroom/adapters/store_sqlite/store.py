@@ -576,11 +576,20 @@ class SqliteStore:
             )
 
     async def read_merge_gate(
-        self, repository: str | None, number: int, *, conflict_offset: int | None = None
+        self,
+        repository: str | None,
+        number: int,
+        *,
+        conflict_offset: int | None = None,
+        train_tracking: bool = False,
     ) -> GateSnapshot:
         async with self._engine.connect() as connection, connection.begin():
             tx = SqliteTransaction(connection)
             snapshot = await load_gate_snapshot(tx, repository, number)
+            if train_tracking and repository is not None:
+                snapshot = replace(
+                    snapshot, train_member=await tx.trains.tracked(repository, number)
+                )
             if conflict_offset is None or repository is None:
                 return snapshot
             page = await conflict_page(tx, repository, number, conflict_offset)

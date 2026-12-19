@@ -41,6 +41,7 @@ from plotroom.core.snapshot import (
     render_search,
     render_snapshot,
 )
+from plotroom.core.trains import TrainMember, TrainPins, TrainResult
 from plotroom.ports.search import DEFAULT_SEARCH_LIMIT
 from plotroom.ports.session_reader import SessionEvent
 from plotroom.ports.work_items import WorkItemSource
@@ -69,6 +70,28 @@ _OBSERVER_TOOLS = frozenset(
 
 type Authenticate = Callable[[str], Awaitable[Identity | None]]
 type Backup = Callable[[str], Awaitable[str]]
+
+
+class MemberInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    pr: int
+    head_sha: str
+
+
+class TrainInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    base_sha: str
+    candidate_sha: str
+    members: list[MemberInput]
+    predecessor: str | None = None
+
+    def pins(self) -> TrainPins:
+        return TrainPins(
+            self.base_sha,
+            self.candidate_sha,
+            tuple(TrainMember(member.pr, member.head_sha) for member in self.members),
+            self.predecessor,
+        )
 
 
 class ReadyChecklistEntry(BaseModel):
@@ -255,6 +278,7 @@ def build_app(
     authenticate: Authenticate,
     backup: Backup | None = None,
     bridge_enabled: bool = False,
+    trains_enabled: bool = False,
     work_item_sources: Mapping[str, WorkItemSource] | None = None,
     unavailable: str | None = None,
     snapshot_budget: int = DEFAULT_SNAPSHOT_BUDGET,
@@ -417,6 +441,67 @@ def build_app(
             return ok({"brief": text})
         except LedgerError as exc:
             return err(exc.code, exc.message)
+
+    if trains_enabled:
+
+        def train_access(ctx: Context[Any, Request]) -> tuple[Ledger, str]:
+            caller = board_access(ctx)
+            if caller.ledger is None:
+                raise LedgerError("unavailable", "the project ledger is unavailable")
+            return caller.ledger, caller.identity.role
+
+        @server.tool()
+        async def train_submit(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            train: TrainInput,
+        ) -> dict[str, Any]:
+            """Reserve ordered PR heads on the default tip or a preceding candidate."""
+            try:
+                ledger, role = train_access(ctx)
+                return ok(asdict(await ledger.train_submit(role, train.pins())))
+            except LedgerError as exc:
+                return err(exc.code, exc.message)
+
+        @server.tool()
+        async def train_result(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            train: TrainInput,
+            result_id: str,
+            passed: StrictBool,
+            failed_pr: StrictInt | None = None,
+        ) -> dict[str, Any]:
+            """Attest a trusted result for the exact submitted pins. Replay with the same ID."""
+            try:
+                ledger, role = train_access(ctx)
+                result = TrainResult(result_id, passed, failed_pr)
+                return ok(asdict(await ledger.train_result(role, train.pins(), result)))
+            except LedgerError as exc:
+                return err(exc.code, exc.message)
+
+        @server.tool()
+        async def train_gate(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            train: TrainInput,
+        ) -> dict[str, Any]:
+            """Check every member and return pinned advice. Plotroom never lands a live train."""
+            try:
+                ledger, role = train_access(ctx)
+                return ok(asdict(await ledger.train_gate(role, train.pins())))
+            except LedgerError as exc:
+                return err(exc.code, exc.message)
+
+        @server.tool()
+        async def train_status(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            offset: StrictInt = 0,
+            candidate_sha: str | None = None,
+        ) -> dict[str, Any]:
+            """Page through active and returned work, or recover one train by candidate SHA."""
+            try:
+                ledger, role = train_access(ctx)
+                return ok(await ledger.train_status(role, offset, candidate_sha))
+            except LedgerError as exc:
+                return err(exc.code, exc.message)
 
     @server.tool()
     async def merge_gate(  # pyright: ignore[reportUnusedFunction]

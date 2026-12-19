@@ -31,6 +31,7 @@ from plotroom.adapters.store_sqlite import (
     triggers_sql,
     work_items_sql,
 )
+from plotroom.adapters.store_sqlite.trains_sql import SqliteTrains
 from plotroom.core.actions import Action
 from plotroom.core.ask_checks import Ask, IssueComment
 from plotroom.core.claim_activity import BranchActivity, ItemActivity
@@ -179,13 +180,17 @@ class SqliteTransaction:
             raise RuntimeError("this transaction has ended; a retained handle cannot write")
         return self._connection
 
-    async def conflict_candidate(self, repo: str) -> Candidate | None:
-        return await conflicts_sql.candidate(self._live(), repo)
+    @property
+    def trains(self) -> SqliteTrains:
+        return SqliteTrains(self._live)
 
-    async def set_candidate(
-        self, repo: str, value: Candidate | None, *, withdraw: bool = False
+    async def conflict_candidates(self, repo: str) -> dict[int, Candidate]:
+        return await conflicts_sql.candidates(self._live(), repo)
+
+    async def set_candidates(
+        self, repo: str, value: dict[int, Candidate], *, withdraw: bool = False
     ) -> None:
-        await conflicts_sql.set_candidate(self._live(), repo, value, withdraw=withdraw)
+        await conflicts_sql.set_candidates(self._live(), repo, value, withdraw=withdraw)
 
     async def prune_conflicts(self, repo: str, branch: str, tip: str, queue: str) -> None:
         await conflicts_sql.prune(self._live(), repo, branch, tip, queue)

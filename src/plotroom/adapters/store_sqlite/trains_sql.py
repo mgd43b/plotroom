@@ -135,6 +135,14 @@ class SqliteTrains:
                 "pr": result.failed_pr if result else None,
             },
         )
+        if train.state in {"discarded", "failed"}:
+            # A revoked comparison cannot become a landing prompt. Real landings
+            # keep their links until the projection and mirror catch up.
+            await db.execute(
+                text("""DELETE FROM conflict_pending WHERE candidate=:sha
+                     AND repository=(SELECT repository FROM trains WHERE id=:id)"""),
+                {"sha": train.pins.candidate_sha, "id": train.id},
+            )
         if dispositions:
             await db.execute(
                 text("""

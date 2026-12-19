@@ -9,29 +9,36 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from plotroom.ports.conflicts import Candidate, Comparison, Landing, Result
 
 
-async def candidate(db: AsyncConnection, repo: str) -> Candidate | None:
+async def candidates(db: AsyncConnection, repo: str) -> dict[int, Candidate]:
     pins = await db.scalar(
         text("SELECT pins FROM conflict_candidate WHERE repository=:repo"), {"repo": repo}
     )
     if pins is None:
-        return None
+        return {}
     data = json.loads(pins)
-    return Candidate(data["sha"], data["tip"], tuple((n, sha) for n, sha in data["members"]))
+    if "sha" in data:  # Single candidate persisted before 0035.
+        data = {"-1": data}
+    return {
+        int(peer): Candidate(c["sha"], c["tip"], tuple((n, sha) for n, sha in c["members"]))
+        for peer, c in data.items()
+    }
 
 
-async def set_candidate(
-    db: AsyncConnection, repo: str, value: Candidate | None, *, withdraw: bool
+async def set_candidates(
+    db: AsyncConnection, repo: str, value: dict[int, Candidate], *, withdraw: bool
 ) -> None:
-    if withdraw and (previous := await candidate(db, repo)) and previous != value:
-        await db.execute(
-            text("DELETE FROM conflict_pending WHERE repository=:repo AND candidate=:sha"),
-            {"repo": repo, "sha": previous.sha},
-        )
+    if withdraw:
+        for peer, previous in (await candidates(db, repo)).items():
+            if previous != value.get(peer):
+                await db.execute(
+                    text("DELETE FROM conflict_pending WHERE repository=:repo AND candidate=:sha"),
+                    {"repo": repo, "sha": previous.sha},
+                )
     await db.execute(text("DELETE FROM conflict_candidate WHERE repository=:repo"), {"repo": repo})
-    if value is not None:
+    if value:
         await db.execute(
             text("INSERT INTO conflict_candidate VALUES (:repo,:pins)"),
-            {"repo": repo, "pins": json.dumps(asdict(value))},
+            {"repo": repo, "pins": json.dumps({k: asdict(c) for k, c in value.items()})},
         )
 
 
@@ -46,7 +53,7 @@ async def prune(db: AsyncConnection, repo: str, branch: str, tip: str, queue: st
             WHERE p.repository=:repo AND p.number=c.peer AND p.state='open'
               AND p.complete AND p.head_sha=c.other))
           OR (peer=0 AND (context!=:branch OR other!=:tip))
-          OR (peer=-1 AND context!=:queue))
+          OR (peer<0 AND context NOT IN (SELECT value FROM json_each(:queue))))
         """),
         {"repo": repo, "branch": branch, "tip": tip, "queue": queue},
     )
@@ -86,11 +93,12 @@ async def save(db: AsyncConnection, repo: str, rows: list[tuple[Comparison, Resu
             (row.peer, row.pr, row.other, row.head),
         )
     ]
-    queued = [row for row, status in rows if status == "conflict" and row.peer == -1]
-    if queued and (current := await candidate(db, repo)):
+    queued = [row for row, status in rows if status == "conflict" and row.peer < 0]
+    if queued:
+        current = await candidates(db, repo)
         for row in queued:
             # Each member can supply proof, but only at this exact synthesized SHA.
-            for number, head in current.members:
+            for number, head in current[row.peer].members:
                 links.append(
                     {
                         "repo": repo,

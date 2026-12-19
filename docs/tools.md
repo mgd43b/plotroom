@@ -31,7 +31,7 @@ a kind it does not know is refused with the list of item kinds. The item kinds a
 `lane_merge_unrouted`, `lane_merged`, `lane_waiting`, `main_red`, `main_unverified`,
 `merge_ready`, `merge_refusal`, `outside_gate_merge`, `pr_claim_overlap`, `remerge_now`, `route_missing`,
 `textual_conflict`,
-`ticket_tree_move`, `trigger_notification` and `watcher_not_running`.
+`ticket_tree_move`, `train_failure_review`, `trigger_notification` and `watcher_not_running`.
 `wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
 so a fresh chat picks up where the last one stopped.
 *Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `ack_kind` (orchestrator only,
@@ -283,6 +283,41 @@ Every token is bound to one project and one role: `orchestrator`, `observer`, `c
 the caller's role, and anything not allowed is refused with `forbidden`. The observer can call
 `snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
 `merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.
+
+## Gate a stacked train
+
+With [train tracking](features.md#stacked-trains) enabled, only a clerk or orchestrator can
+submit candidates, attest test results and request verdicts. Use the same `train` object for
+all three operations. Supply full lowercase commit SHAs and distinct PR numbers in test order.
+
+```json
+{
+  "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "candidate_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "members": [
+    {"pr": 7, "head_sha": "cccccccccccccccccccccccccccccccccccccccc"},
+    {"pr": 9, "head_sha": "dddddddddddddddddddddddddddddddddddddddd"}
+  ]
+}
+```
+
+1. Call `train_submit(train)` on the default tip. To stack on another candidate, set
+   `predecessor` and `base_sha` to that candidate's SHA. The candidate SHA identifies the
+   submission. A member loses its individual merge command even while pending or stale.
+2. After verifying the external test evidence, call `train_result(train, result_id, passed)`.
+   Reuse a project-wide result ID only for the identical report. A worker report or a
+   trigger cannot attest a pass.
+3. Call `train_gate(train)` immediately before landing. A `MERGE` verdict carries both
+   `pins.base_sha` and `pins.candidate_sha`. Every member must pass the fixed rules. A
+   marked fix requires the orchestrator. A child waits for its parent's observed landing
+   and its own tested base to become the default tip. The executor must atomically check
+   both pins and the ordered candidate at landing. Stop if that guarantee is unavailable.
+4. For a failure supply `passed=false` and the known `failed_pr`. Plotroom sends a keyed hold
+   to the owning lane and returns the other open members and descendants to the queue.
+   Missing attribution or an unreachable lane raises `train_failure_review` for the orchestrator.
+   Use `train_status(offset=0)` for up to 32 active candidate SHAs and 32 waiting PRs per
+   page. Follow `next_offset` and submit fresh candidates for another attempt.
+   Use `train_status(candidate_sha=...)` to recover one train's ordered pins and result.
 
 ## Review quiet claims
 

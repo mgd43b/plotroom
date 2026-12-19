@@ -10,8 +10,8 @@ hitl: false
 risk: high
 tracker_id: "517"
 remote: "https://github.com/mgd43b/plotroom/issues/517"
-tracker_status: backlog
-status: in-progress
+tracker_status: review
+status: built
 ---
 
 # Gate stacked trains on the tested tip

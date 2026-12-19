@@ -14,6 +14,7 @@ from plotroom.core.merge_gate import (
     GateReason,
     GateSnapshot,
     authorized_label,
+    determine_main_verdict,
     evaluate_gate,
     load_gate_snapshot,
     widen_for_cycle,
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from plotroom.core.unit_of_work import UnitOfWork
 
 
+TRAIN_VERIFIED = "core.train_verified"
 TRAIN_CHANGED = "core.train_changed"
 TRAIN_FIELDS = (
     FieldSpec("repository", "str"),
@@ -48,7 +50,7 @@ def _positive(value: int) -> bool:
     return type(value) is int and 1 <= value <= 2**63 - 1
 
 
-def _authorize(role: str) -> None:
+def authorize_train(role: str) -> None:
     if role not in {"clerk", "orchestrator"}:
         raise LedgerError("forbidden", "only the clerk and orchestrator may operate trains")
 
@@ -210,6 +212,7 @@ class TrainQueue:
         return branch, sha
 
     async def _audit(self, train: Train, dispositions: Mapping[int, str]) -> Event:
+        self.uow.trains_changed = True
         pins = train.pins
         key = f"{self.repo}:{pins.candidate_sha}:{train.state}"
         event = NewEvent(
@@ -233,7 +236,7 @@ class TrainQueue:
     async def submit(self, role: str, pins: TrainPins) -> Train:
         from plotroom.core.merge_controller import MERGE_READY
 
-        _authorize(role)
+        authorize_train(role)
         if len(pins.members) > self.limits.max_size:
             raise LedgerError("invalid", "train exceeds the configured maximum size")
         pins.validate()
@@ -282,7 +285,7 @@ class TrainQueue:
         return train
 
     async def record(self, role: str, pins: TrainPins, result: TrainResult) -> Train:
-        _authorize(role)
+        authorize_train(role)
         pins.validate()
         result.validate()
         train = await self.store.get(self.repo, pins.candidate_sha)
@@ -293,7 +296,11 @@ class TrainQueue:
             if owner != pins.candidate_sha or train.result != result:
                 raise LedgerError("conflict", "result identity already used with different inputs")
             return train
-        if train.state in {"discarded", "stale"}:
+        ignored = train.state in {"discarded", "stale"}
+        await self.uow.bind_ignored_train_result(
+            self.repo, pins.candidate_sha, result.result_id, asdict(result), ignored=ignored
+        )
+        if ignored:
             return train
         if train.state != "pending":
             raise LedgerError("conflict", "train already has a result")
@@ -387,12 +394,43 @@ class TrainQueue:
                 await self._remove(replace(train, state="stale"))
                 invalid.add(pins.candidate_sha)
             elif landed:
-                landed_train = replace(train, state="landed")
-                dispositions = {m.pr: "landed" for m in pins.members}
-                await self.store.transition(landed_train, dispositions)
-                await self._audit(landed_train, dispositions)
+                await self._landed(train)
             else:
                 pending.add(pins.candidate_sha)
+
+        # A later default tip can arrive before GitHub supplies the merge SHAs.
+        # Restore only the observed landing, never the obsolete pass or its children.
+        arrivals = {
+            pull.merge_commit_sha
+            for pull, _ in self.uow.merge_observations.values()
+            if pull.repository == self.repo and pull.merge_commit_sha
+        }
+        for sha in arrivals:
+            late = await self.store.get(self.repo, sha)
+            if (
+                not late
+                or late.state != "stale"
+                or not await self.uow.find_event("core", TRAIN_VERIFIED, f"{self.repo}:{sha}")
+            ):
+                continue
+            for member in late.pins.members:
+                pull = await self.uow.pull_request(self.repo, member.pr)
+                if (
+                    not pull
+                    or not pull.complete
+                    or pull.state != "merged"
+                    or pull.merge_commit_sha != sha
+                    or pull.head_sha != member.head_sha
+                ):
+                    break
+            else:
+                await self._landed(late)
+
+    async def _landed(self, train: Train) -> None:
+        landed = replace(train, state="landed")
+        dispositions = {m.pr: "landed" for m in train.pins.members}
+        await self.store.transition(landed, dispositions)
+        await self._audit(landed, dispositions)
 
     async def gate(
         self,
@@ -402,9 +440,10 @@ class TrainQueue:
         *,
         availability: Callable[[GateSnapshot], GateSnapshot] | None = None,
         fixture: FixtureTrainQueue | None = None,
+        confirmed: Mapping[int, GateSnapshot] | None = None,
     ) -> TrainVerdict:
         """Re-evaluate every pin and fixed rule before any simulated effect."""
-        _authorize(role)
+        authorize_train(role)
         pins.validate()
         train = await self.store.get(self.repo, pins.candidate_sha)
         if not train or train.pins != pins or train.state != "passed":
@@ -424,6 +463,7 @@ class TrainQueue:
         snapshots = [await load_gate_snapshot(self.uow, self.repo, m.pr) for m in pins.members]
         now = self.uow.now()
         marked_fix = False
+        main_verdicts: set[str] = set()
         for member, snapshot in zip(pins.members, snapshots, strict=True):
             verdict = evaluate_gate(
                 availability(snapshot) if availability else snapshot,
@@ -437,11 +477,57 @@ class TrainQueue:
             effective = widen_for_cycle(snapshot, policy, now)
             if authorized_label(snapshot, effective, now, policy.fix_label) is not None:
                 marked_fix = True
+            if confirmed is not None:
+                fresh = confirmed.get(member.pr)
+                if (
+                    fresh is None
+                    or fresh.pull is None
+                    or snapshot.pull is None
+                    or replace(fresh.pull, as_of=snapshot.pull.as_of) != snapshot.pull
+                    or fresh.main is None
+                    or fresh.main.attributes.get("branch") != train.branch
+                ):
+                    reason = GateReason("pr_unavailable", "train member confirmation changed")
+                    return TrainVerdict("REFUSE", pins, (reason,), member.pr)
+                checked = evaluate_gate(
+                    fresh,
+                    policy,
+                    now,
+                    expected_head_sha=member.head_sha,
+                    expected_main_sha=pins.base_sha,
+                )
+                if checked.verdict != "MERGE":
+                    return TrainVerdict("REFUSE", pins, checked.reasons, member.pr)
+                main_verdicts.add(determine_main_verdict(fresh, policy, now).kind)
+                if len(main_verdicts) > 1:
+                    reason = GateReason("main_changed", "main CI changed between confirmations")
+                    return TrainVerdict("REFUSE", pins, (reason,), member.pr)
+                if authorized_label(
+                    fresh, widen_for_cycle(fresh, policy, now), now, policy.fix_label
+                ):
+                    marked_fix = True
         if marked_fix and role != "orchestrator":
             reason = GateReason("marked_fix", "only the orchestrator may land a marked fix")
             return TrainVerdict("REFUSE", pins, (reason,))
-        if fixture is not None and not fixture.land(self.repo, pins):
+        if fixture is not None and fixture.land(self.repo, pins) is not True:
             return TrainVerdict(
                 "REFUSE", pins, (GateReason("train_moved", "landing pins changed"),)
             )
         return TrainVerdict("MERGE", pins)
+
+    async def verify(self, pins: TrainPins) -> None:
+        """Remember the first issued verdict for classification of exact observations."""
+        await self.uow.append(
+            NewEvent(
+                "core",
+                TRAIN_VERIFIED,
+                f"{self.repo}:{pins.candidate_sha}",
+                {
+                    "repository": self.repo,
+                    "candidate_sha": pins.candidate_sha,
+                    "base_sha": pins.base_sha,
+                    "members": [asdict(m) for m in pins.members],
+                    "state": "verified",
+                },
+            )
+        )

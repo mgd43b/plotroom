@@ -68,7 +68,7 @@ from plotroom.ports.search import (
     SearchBackfill,
     SearchRecord,
 )
-from plotroom.ports.store import ClaimWriter, ConflictWriter, Transaction
+from plotroom.ports.store import ClaimWriter, ConflictWriter, TrainWriter, Transaction
 from plotroom.ports.work_items import WorkItem
 
 if TYPE_CHECKING:
@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from plotroom.core.human_queue import Decision
     from plotroom.core.log_retention import KeptLog
     from plotroom.core.outbox import OutboxLease, OutboxMessage
+    from plotroom.core.trains import TrainStore
     from plotroom.core.triggers import Trigger
 
 
@@ -127,6 +128,7 @@ class UnitOfWork:
         id_factory: Callable[[], str] = new_event_id,
         search: Search | None = None,
         conflict_repository: str | None = None,
+        train_repository: str | None = None,
         claim_policy: ClaimPolicy | None = None,
         activity_repository: str | None = None,
     ) -> None:
@@ -138,6 +140,8 @@ class UnitOfWork:
         self._claim_pull_branches: set[str] = set()
         self.conflict_repository = conflict_repository
         self._conflicts_changed = False
+        self.train_repository = train_repository
+        self.trains_changed = False
         self._read_pulls: dict[int, PullRequest | None] = {}
         self._events = events
         self._clock = clock
@@ -158,6 +162,12 @@ class UnitOfWork:
         self._tick = False
         self._quiet_items = False
         self._quiet_last: dict[str, Item] = {}
+
+    @property
+    def trains(self) -> TrainStore:
+        if not isinstance(self._tx, TrainWriter):
+            raise TypeError("configured store cannot record trains")
+        return self._tx.trains
 
     @property
     def activity(self) -> ClaimWriter:
@@ -215,6 +225,36 @@ class UnitOfWork:
         if not isinstance(self._tx, ConflictWriter):
             raise TypeError("configured store cannot record conflict advice")
         return self._tx
+
+    async def bind_ignored_train_result(
+        self,
+        repository: str,
+        candidate: str,
+        result_id: str,
+        outcome: dict[str, Any],
+        *,
+        ignored: bool,
+    ) -> None:
+        """A late report has no effect but its identity cannot attest another candidate."""
+        key = f"{repository}:{result_id}"
+        receipt = {"candidate": candidate, "outcome": outcome}
+        previous = await self._tx.find_noop_receipt("train_result", key)
+        if previous is not None and previous != receipt:
+            raise LedgerError("conflict", "result identity already used with different inputs")
+        if ignored and previous is None:
+            await self._tx.insert_noop_receipt("train_result", key, receipt)
+
+    async def publish_train_candidates(self, repository: str) -> None:
+        from plotroom.core.conflicts import Inputs
+        from plotroom.core.trains import conflict_candidates
+
+        view = await Inputs.read(self.conflicts, repository)
+        candidates = conflict_candidates(
+            await self.trains.active(repository), view.branch, view.tip, view.pulls
+        )
+        if candidates != view.candidates:
+            await self.conflicts.set_candidates(repository, candidates)
+            self._conflicts_changed = True
 
     async def refresh_conflicts(self) -> None:
         if self.conflict_repository and self._conflicts_changed:
@@ -402,7 +442,7 @@ class UnitOfWork:
         prior = None
         if pull.repository == self.conflict_repository and pull.number in self._read_pulls:
             prior = self._read_pulls.pop(pull.number)
-        elif observe or compare or self.claim_policy:
+        elif observe or compare or self.claim_policy or self.train_repository == pull.repository:
             prior = await self._tx.pull_request(pull.repository, pull.number)
         if self.claim_policy and (prior is None or _pull_pins(prior) != _pull_pins(pull)):
             for version in (prior, pull):
@@ -418,6 +458,10 @@ class UnitOfWork:
                     self._claim_pull_branches.add(version.branch)
         if compare and (prior is None or _pull_pins(prior) != _pull_pins(pull)):
             self._conflicts_changed = True
+        if self.train_repository == pull.repository and (
+            prior is None or _pull_pins(prior) != _pull_pins(pull)
+        ):
+            self.trains_changed = True
         if observe:
             transition = prior is None or prior.state != "merged"
             if transition or (
@@ -458,11 +502,12 @@ class UnitOfWork:
     ) -> None:
         if (
             resource == MAIN
-            and self.conflict_repository == repository
-            and not self._conflicts_changed
+            and (self.conflict_repository == repository or self.train_repository == repository)
+            and (not self._conflicts_changed or not self.trains_changed)
         ):
             old = await self._tx.github_resource(repository, resource, scope)
-            self._conflicts_changed = old is None or _tip_pins(old) != _tip_pins(result)
+            if old is None or _tip_pins(old) != _tip_pins(result):
+                self._conflicts_changed = self.trains_changed = True
         await self._tx.save_github_resource(repository, resource, scope, result)
         if self._search is not None and result.complete:
             if resource == COMMENTS:
