@@ -75,6 +75,8 @@ from plotroom.core.merge_gate import (
 )
 from plotroom.core.next_items import Item
 from plotroom.core.operator_goals import report_goals, validate_goal_name
+from plotroom.core.pickup import enqueue_urgent, replay_lease
+from plotroom.core.pickup_stops import WORKER_STOPPED, LaneMonitor, monitor_lanes
 from plotroom.core.pulls import PULL_READERS, PULL_STATES, PullListing
 from plotroom.core.roles import OBSERVER, OwnershipView, board_read_role, role_family
 from plotroom.core.run_reports import validate_identity
@@ -473,6 +475,8 @@ class Ledger:
         """Materialize conflicts from facts already stored before the daemon opened."""
 
         async def restore(uow: UnitOfWork) -> None:
+            if WORKER_STOPPED.name in self._catalog.items and uow.supports_pickup:
+                await monitor_lanes(uow)
             if self.claim_policy:
                 uow.activity_changed = True
             elif RELEASE_PROPOSAL.name in self._catalog.items:
@@ -862,6 +866,7 @@ class Ledger:
                 items=self._catalog.items,
                 search=self._search,
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
+                pickup=self._catalog.pickup,
                 claim_policy=self.claim_policy,
                 activity_repository=self.github_repository,
                 train_repository=self.github_repository if self.train_limits else None,
@@ -987,6 +992,7 @@ class Ledger:
                 items=self._catalog.items,
                 search=self._search,
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
+                pickup=self._catalog.pickup,
                 claim_policy=self.claim_policy,
                 activity_repository=self.github_repository,
                 train_repository=self.github_repository if self.train_limits else None,
@@ -1031,6 +1037,10 @@ class Ledger:
                         "forbidden", f"role {role!r} does not own the target of {command}"
                     )
             if receipt is not None:
+                if command in ("pickup", "worker_status", "urgent_send") and target != snapshot:
+                    raise LedgerError("conflict", "request_id already used for different arguments")
+                if command in ("bridge_lease", "outbox_lease"):
+                    return CommandResult(await replay_lease(uow, receipt["result"]), True)
                 return CommandResult(receipt["result"], True)
             if check_only:
                 return None
@@ -1066,6 +1076,15 @@ class Ledger:
                         lane_id=target["lane"] if registered.lane_scoped else None,
                     )
                 )
+                if uow.pickup and command == "urgent_send":
+                    pickup = await enqueue_urgent(
+                        uow, receipt_event.event, routes=uow.pickup.routes, board=uow.pickup.board
+                    )
+                    await uow.pickups.save_pickup(pickup)
+                if uow.pickup and command == "lane_start" and uow.pickup.policy.heartbeat:
+                    await uow.pickups.save_monitor(
+                        LaneMonitor(target["lane"], target["worker"], uow.now())
+                    )
                 if command == "lane_update" and "item" in target:
                     await record_item_activity(
                         uow, receipt_event.event, target["lane"], target["item"]

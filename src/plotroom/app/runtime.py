@@ -39,6 +39,8 @@ from plotroom.core.merge_gate import (
     load_gate_snapshot,
 )
 from plotroom.core.outbox import OutboxMessage
+from plotroom.core.pickup import URGENT_PREFIX, charge_delivery, current_delivery, sweep_pickups
+from plotroom.core.pickup_stops import monitor_lanes
 from plotroom.core.trigger_actions import (
     MARK,
     NOTIFY,
@@ -155,6 +157,9 @@ class ProjectRuntime:
                 await uow.replace_work_items(items)
             await record_budget_observations(uow, readings)
             await uow.retire_stale_outbox()
+            if uow.pickup:
+                await monitor_lanes(uow)
+                await sweep_pickups(uow)
             await refresh_idle_workers(uow, self.workers)
             await self.ledger.watchers.reconcile(uow)
             await sweep_settled_items(
@@ -188,7 +193,57 @@ class ProjectRuntime:
                         return True
                 after = page[-1].position
 
+    async def _dispatch_urgent(self, action: Action) -> None:
+        """Reserve one attempt before external I/O. Only the deadline sweep can rearm it."""
+        worker = action.payload["worker"]
+        route = self.delivery_routes.get(worker)
+
+        async def prepare(uow: UnitOfWork) -> bool:
+            if not uow.pickup or not route or route != uow.pickup.routes.get(worker):
+                await uow.pickups.cancel(action.key, uow.now())
+                return False
+            if route.channel == "claude":
+                if await current_delivery(uow, action.key):
+                    await uow.insert_outbox(
+                        OutboxMessage(
+                            action.key,
+                            worker,
+                            route.destination,
+                            action.payload["text"],
+                            await uow.allocate_seq(),
+                        )
+                    )
+                await uow.update_action(replace(action, state="done"))
+                return False
+            if not await charge_delivery(uow, action.key):
+                await uow.update_action(replace(action, state="done"))
+                return False
+            attempted = await record_attempt(uow, action)
+            await uow.update_action(replace(attempted, state="done"))
+            return True
+
+        if await self.ledger.run("system", prepare):
+            assert route is not None
+            payload = {
+                "to": route.destination,
+                "body": action.payload["text"],
+                "lane": action.payload["lane"],
+                "worker": worker,
+            }
+            try:
+                await self.handlers[SWITCHBOARD_SEND](
+                    replace(action, kind=SWITCHBOARD_SEND, payload=payload)
+                )
+            except Exception:
+                log.warning("urgent relay delivery failed, awaiting the pickup deadline")
+
     async def _run_action(self, action: Action) -> bool:
+        if action.kind == SEND and action.key.startswith(URGENT_PREFIX):
+            lease = action.payload.get("_bridge_lease")
+            if lease and lease["expires"] > format_time(self.clock.now()):
+                return False
+            await self._dispatch_urgent(action)
+            return True
         pinned = action.kind in (BRANCH_UPDATE, CONTROLLER_MERGE)
         if action.attempts >= self.action_attempts and not pinned:
             await self.ledger.run("system", lambda uow: finish_action(uow, action, "failed"))

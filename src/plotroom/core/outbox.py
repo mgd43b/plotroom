@@ -53,11 +53,19 @@ def lease_request_id(consumer_id: str, request_id: str) -> str:
 
 
 async def lease_outbox(uow: UnitOfWork, _args: dict[str, Any]) -> dict[str, Any]:
+    from plotroom.core.pickup import URGENT_PREFIX, charge_delivery
+
     now = uow.now()
-    lease = await uow.lease_outbox(
-        f"lease_{uuid4()}", format_time(now), format_time(now + LEASE_DURATION)
-    )
-    return {"lease": None if lease is None else lease.render()}
+    while True:
+        lease = await uow.lease_outbox(
+            f"lease_{uuid4()}", format_time(now), format_time(now + LEASE_DURATION)
+        )
+        if lease is None:
+            return {"lease": None}
+        key = lease.message.action_key
+        if not key.startswith(URGENT_PREFIX) or await charge_delivery(uow, key):
+            return {"lease": lease.render()}
+        await uow.complete_outbox(lease.act_id, format_time(now))
 
 
 async def complete_outbox(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:

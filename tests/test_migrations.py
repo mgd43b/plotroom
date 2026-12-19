@@ -1467,3 +1467,33 @@ async def test_train_upgrade_backs_up_0034_and_leaves_existing_pulls_untracked(
                     assert not db.execute("SELECT * FROM train_members").fetchall()
     finally:
         await store.close()
+
+
+async def test_pickup_upgrade_preserves_ordinary_send_without_deadline(tmp_path: Path) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-pickup", "0035"))
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute(
+                "INSERT INTO events VALUES (1, 'cause', 'core', 'core.tick', 'tick', NULL, "
+                "'{}', '', '2026-12-19T12:00:00.000000Z')"
+            )
+            db.execute(
+                "INSERT INTO actions VALUES ('existing', 'send', 'cause', ?, 0, 'pending')",
+                (json.dumps({"worker": "a", "text": "ordinary"}),),
+            )
+        await store.migrate()
+        [backup] = (tmp_path / "migration-backups").glob("demo.db.pre-migration-*.bak")
+        for path in (backup, store.path):
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT action_key, state FROM actions").fetchall() == [
+                    ("existing", "pending")
+                ]
+                (revision,) = db.execute("SELECT version_num FROM alembic_version").fetchone()
+                assert revision == ("0035" if path == backup else head_revision())
+                if path == store.path:
+                    assert not db.execute("SELECT * FROM urgent_pickups").fetchall()
+                    assert not db.execute("SELECT * FROM lane_monitors").fetchall()
+    finally:
+        await store.close()
