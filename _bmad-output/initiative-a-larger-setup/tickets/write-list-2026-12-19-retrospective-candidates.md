@@ -1,20 +1,23 @@
 # Tracker write-list for the larger setup retrospectives
 
-**Candidates only · 2026-12-19.** These entries await scope approval. The keys below
-are local to this list. No tracker IDs, parent links or labels have been allocated.
+**Published · 2026-12-19.** Nine follow-ups were approved for filing and implementation.
+Each linked tree ticket has one unassigned GitHub issue in the backlog. C1 and J1 are
+children of the two open epics in milestone 2. The other seven are standalone.
+E1 awaits a policy decision. V1 and V2 require separately authorized environments.
+Those three remain unpublished candidates.
 The [original write-list](write-list-2026-12-19-a-larger-setup.md) covers the delivered work.
 
 ## Epic decisions
 
-| Epic and retrospective | Verdict | Proposed disposition |
+| Epic and retrospective | Verdict | Follow-up disposition |
 |---|---|---|
-| [#505 · GitHub reads](epic-github-at-scale/epic-github-at-scale-retrospective.md) | accepted-with-open-items | Defer G1, G2 and V1. |
-| [#506 · Textual conflicts](epic-textual-conflicts/epic-textual-conflicts-retrospective.md) | rejected | Hold for C1. Defer V1. |
+| [#505 · GitHub reads](epic-github-at-scale/epic-github-at-scale-retrospective.md) | accepted-with-open-items | Published G1 and G2. Defer V1. |
+| [#506 · Textual conflicts](epic-textual-conflicts/epic-textual-conflicts-retrospective.md) | rejected | Hold for C1 (#536). Defer V1. |
 | [#507 · Lane activity](epic-lane-activity/epic-lane-activity-retrospective.md) | accepted-with-open-items | Defer V2. |
-| [#508 · Stacked trains](epic-stacked-trains/epic-stacked-trains-retrospective.md) | accepted-with-open-items | Defer T1, T2 and I1. |
+| [#508 · Stacked trains](epic-stacked-trains/epic-stacked-trains-retrospective.md) | accepted-with-open-items | Published T1, T2 and I1. |
 | [#509 · Item evidence](epic-item-evidence/epic-item-evidence-retrospective.md) | accepted-with-open-items | Defer E1 and V2. |
-| [#510 · Remote jobs](epic-remote-jobs/epic-remote-jobs-retrospective.md) | rejected | Hold for J1. Defer V2. |
-| [#511 · Decision log](epic-decision-log/epic-decision-log-retrospective.md) | accepted-with-open-items | Defer D1 and V2. |
+| [#510 · Remote jobs](epic-remote-jobs/epic-remote-jobs-retrospective.md) | rejected | Hold for J1 (#537). Defer V2. |
+| [#511 · Decision log](epic-decision-log/epic-decision-log-retrospective.md) | accepted-with-open-items | Published D1. Defer V2. |
 
 The [initiative](../initiative-a-larger-setup.md) stays in progress. Its integrated
 fixture worked, but two restart scenarios broke the guarantees for R3 and R8.
@@ -24,22 +27,42 @@ has no epic. [PR #523](https://github.com/mgd43b/plotroom/pull/523) covers the c
 discovery fixtures. [#521](https://github.com/mgd43b/plotroom/issues/521#issuecomment-7875858003)
 reports normal binding after upgrade, with the collision diagnostic tested in fixtures.
 
-## Proposed entries
+## Tickets and remaining candidates
 
-| Entry | Type | Title | Proposed parent | Blocked by | Suggested labels |
-|---|---|---|---|---|---|
-| [C1](#c1) | Bug | Revalidate conflict advice after reenabling the mirror | 101 | — | `bug`, `risk:high` |
-| [J1](#j1) | Bug | Preserve outstanding worker dispatches when tracking is disabled | 105 | — | `bug`, `risk:high` |
-| [G1](#g1) | Bug | Keep capability failures visible until the affected read recovers | Backlog | — | `bug`, `risk:medium` |
-| [G2](#g2) | Bug | Preserve the board when capability details exceed its budget | Backlog | — | `bug`, `risk:medium` |
-| [T1](#t1) | Story | Check the destination of a delayed train hold | Backlog | — | `story`, `risk:high` |
-| [T2](#t2) | Spike | Check queue recovery with incomplete member observations | Backlog | — | `spike`, `risk:medium` |
-| [E1](#e1) | Story | Define whether owner retirement invalidates existing proof | Backlog | Policy decision | `story`, `risk:medium` |
-| [D1](#d1) | Story | Bound mixed decision and ask histories | Backlog | — | `story`, `risk:medium` |
-| [I1](#i1) | Story | Preserve the integrated reconnect scenario in CI | Backlog | — | `story`, `risk:medium` |
-| [V1](#v1) | Story | Measure enabled GitHub reads, conflicts and queue advice | Backlog | C1 and authorized environment | `story`, `risk:high` |
-| [V2](#v2) | Story | Verify enabled worker and ledger workflows | Backlog | J1 for jobs and authorized environment | `story`, `risk:high` |
-| [P1](#p1) | Bug | Identify rejected GitHub deployment status values | Backlog | — | `bug`, `risk:medium` |
+| Entry | Type | Title | Parent | Blocked by | Type and risk labels | Tree | GitHub |
+|---|---|---|---|---|---|---|---|
+| [C1](#c1) | Bug | Revalidate conflict advice after reenabling the mirror | [#506](https://github.com/mgd43b/plotroom/issues/506) | — | `bug`, `risk:high` | [101.107](epic-textual-conflicts/tickets/bug-revalidate-conflict-advice-after-reenabling-the-mirror.md) | [#536](https://github.com/mgd43b/plotroom/issues/536) |
+| [J1](#j1) | Bug | Preserve outstanding worker dispatches when tracking is disabled | [#510](https://github.com/mgd43b/plotroom/issues/510) | — | `bug`, `risk:high` | [105.108](epic-remote-jobs/tickets/bug-preserve-outstanding-worker-dispatches-when-tracking-is-disabled.md) | [#537](https://github.com/mgd43b/plotroom/issues/537) |
+| [G1](#g1) | Bug | Keep capability failures visible until the affected read recovers | Backlog | — | `bug`, `risk:medium` | [109](../../backlog/bug-keep-capability-failures-visible-until-the-affected-read-recovers.md) | [#538](https://github.com/mgd43b/plotroom/issues/538) |
+| [G2](#g2) | Bug | Preserve the board when capability details exceed its budget | Backlog | — | `bug`, `risk:medium` | [110](../../backlog/bug-preserve-the-board-when-capability-details-exceed-its-budget.md) | [#539](https://github.com/mgd43b/plotroom/issues/539) |
+| [T1](#t1) | Story | Check the destination of a delayed train hold | Backlog | — | `story`, `risk:high` | [111](../../backlog/story-check-the-destination-of-a-delayed-train-hold.md) | [#540](https://github.com/mgd43b/plotroom/issues/540) |
+| [T2](#t2) | Spike | Check queue recovery with incomplete member observations | Backlog | — | `spike`, `risk:medium` | [112](../../backlog/spike-check-queue-recovery-with-incomplete-member-observations.md) | [#541](https://github.com/mgd43b/plotroom/issues/541) |
+| [E1](#e1) | Story | Define whether owner retirement invalidates existing proof | Backlog | Policy decision | `story`, `risk:medium` | — | Unpublished |
+| [D1](#d1) | Story | Bound mixed decision and ask histories | Backlog | — | `story`, `risk:medium` | [113](../../backlog/story-bound-mixed-decision-and-ask-histories.md) | [#542](https://github.com/mgd43b/plotroom/issues/542) |
+| [I1](#i1) | Story | Preserve the integrated reconnect scenario in CI | Backlog | — | `story`, `risk:medium` | [114](../../backlog/story-preserve-the-integrated-reconnect-scenario-in-ci.md) | [#543](https://github.com/mgd43b/plotroom/issues/543) |
+| [V1](#v1) | Story | Measure enabled GitHub reads, conflicts and queue advice | Backlog | C1 and authorized environment | `story`, `risk:high` | — | Unpublished |
+| [V2](#v2) | Story | Verify enabled worker and ledger workflows | Backlog | J1 for jobs and authorized environment | `story`, `risk:high` | — | Unpublished |
+| [P1](#p1) | Bug | Identify rejected GitHub deployment status values | Backlog | — | `bug`, `risk:medium` | [115](../../backlog/bug-identify-rejected-github-deployment-status-values.md) | [#544](https://github.com/mgd43b/plotroom/issues/544) |
+
+## Proposed build lanes
+
+Build the tickets in each row sequentially in one PR. The nine have no unmet prerequisites.
+The original stories and fixtures are already on main, so the tickets have empty `after`
+lists. E1, V1 and V2 have no build lane. Paths start at `src/plotroom/` except tests.
+
+| Lane | Tickets in build order | File claims |
+|---|---|---|
+| A · Conflicts and trains | C1, T1, T2 | `core/{conflicts,trains,github}.py`, `adapters/store_sqlite/{conflicts,trains}_sql.py`, `app/runtime.py`, `adapters/switchboard.py`, `tests/test_{conflicts,trains,switchboard}.py` |
+| B · Jobs, decisions and reconnect | J1, D1, I1 | `core/{remote_jobs,decision_log,asks,human_queue}.py`, `ports/store.py`, `adapters/store_sqlite/{store,ledger_sql,remote_jobs_sql,decision_log_sql,asks_sql,human_queue_sql}.py`, `adapters/mcp/server.py`, `tests/test_{remote_job*,archive_settle,decision_log*,larger_setup_reconnect}.py` |
+| C · GitHub reads and board | G1, G2, P1 | `adapters/github/{enterprise,read,scale,deployments}.py`, `core/{snapshot,reports}.py`, `tests/test_{github_ghes*,github_scale*,snapshot,deploy_status}.py` |
+
+Coordinate edits to `core/ledger.py` and `core/unit_of_work.py` between A and B.
+A takes comparison startup and train publication first. B can prepare isolated tests,
+then take the shared files for job guards and bounded histories after A hands them off.
+Keep any T2 unwind edits behind T1 in lane A. I1 adds `tests/test_larger_setup_reconnect.py`
+and imports the existing doubles without editing the other lanes' fixtures.
+
+## Follow-up details
 
 ### C1
 
@@ -136,7 +159,8 @@ Neither [the reader](../../../src/plotroom/adapters/github/deployments.py) nor
   identify which string arrived or how many distinct deployments it affected. Obtain
   a sanitized state histogram or a minimal response fixture before deciding how to
   handle unknown and nonterminal values. Check repeat polling and valid adjacent rows.
-  This candidate makes no change to parsing or logging.
+  First make the warning name the rejected state safely so the cause can be confirmed.
+  Then accept or deliberately ignore each real GitHub state and document why.
 
 ## Verification record
 

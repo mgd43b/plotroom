@@ -9,3 +9,15 @@ after = ["100.89", "100.90"]
 hitl = false
 risk = "high"
 refine = true
+
+[[entry]]
+id = 107
+type = "bug"
+title = "Revalidate conflict advice after reenabling the mirror"
+description = "Extend story 91 to head and tip changes while the mirror is disabled with trains still enabled."
+verify = "Toggle the mirror on a temporary train board and check assignment, next, gate detail and landing receipts after replay."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
