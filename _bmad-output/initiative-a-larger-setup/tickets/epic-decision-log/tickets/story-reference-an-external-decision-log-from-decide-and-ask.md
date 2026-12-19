@@ -10,7 +10,8 @@ hitl: false
 risk: high
 tracker_id: "520"
 remote: "https://github.com/mgd43b/plotroom/issues/520"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Reference an external decision log from decide and ask

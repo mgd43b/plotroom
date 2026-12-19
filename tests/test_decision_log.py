@@ -86,6 +86,17 @@ async def test_write_reopen_and_replay_are_bound_to_original_project(
         assert record["verified"] is False
         assert record["recorded_by"] == ORCHESTRATOR
 
+    async with opened(tmp_path, None) as (_, disabled):
+        with pytest.raises(LedgerError) as refusal:
+            await disabled.execute(ORCHESTRATOR, command, "same", REF)
+        assert "pointer123" not in str(refusal.value)
+        rows = (
+            await disabled.list_asks(ORCHESTRATOR, False)
+            if command == "ask"
+            else await disabled.list_decisions(ORCHESTRATOR, None)
+        )
+        assert rows == [record]
+
     async with opened(tmp_path, URL) as (_, reopened):
         head = await reopened.head_seq()
         replay = await reopened.execute(ORCHESTRATOR, command, "same", REF)

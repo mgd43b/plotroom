@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 
+from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
@@ -100,6 +101,16 @@ class ReadyChecklistEntry(BaseModel):
     step: str
     owner: str
     ref: str
+
+
+class DecisionReference(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    entry_id: str
+
+
+class AskReference(DecisionReference):
+    posted_at: str | None = None
+    option_count: StrictInt | None = None
 
 
 class GitHubDecisionCitation(BaseModel):
@@ -242,6 +253,20 @@ class _ToolServer(MCPServer[None]):
                 content=[TextContent(type="text", text=json.dumps(refusal, indent=2))],
                 structured_content=refusal,
             )
+        # The SDK otherwise ignores extra top-level arguments, including project overrides.
+        if (
+            name in ("ask", "decide")
+            and "reference" in arguments
+            and (
+                set(arguments) != {"request_id", "reference"}
+                or not isinstance(arguments["reference"], dict)
+            )
+        ):
+            refusal = err("invalid", "use reference alone with request_id")
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(refusal))],
+                structured_content=refusal,
+            )
         return await super().call_tool(name, arguments, context)
 
 
@@ -278,6 +303,7 @@ def build_app(
     authenticate: Authenticate,
     backup: Backup | None = None,
     bridge_enabled: bool = False,
+    decision_log_projects: frozenset[str] = frozenset(),
     remote_jobs_enabled: bool = False,
     pickup_enabled: bool = False,
     evidence_enabled: bool = False,
@@ -1351,8 +1377,7 @@ def build_app(
             ctx, "run_report", request_id, {"lane": lane, "run_id": run_id, "state": state}
         )
 
-    @server.tool()
-    async def decide(  # pyright: ignore[reportUnusedFunction]
+    async def decide(
         ctx: Context[Any, Request],
         who: str,
         exact_words: str,
@@ -1394,8 +1419,7 @@ def build_app(
         except LedgerError as exc:
             return err(exc.code, exc.message)
 
-    @server.tool()
-    async def ask(  # pyright: ignore[reportUnusedFunction]
+    async def ask(
         ctx: Context[Any, Request],
         issue: StrictInt,
         text: str,
@@ -1410,6 +1434,75 @@ def build_app(
             request_id,
             {"issue": issue, "text": text, "options": options, "comment_id": comment_id},
         )
+
+    # Keep plain str annotations for verbatim text. The SDK JSON-decodes strings
+    # for union annotations, which could change words such as "null" or "[1]".
+    async def decide_or_reference(
+        ctx: Context[Any, Request],
+        request_id: str,
+        who: str = "",
+        exact_words: str = "",
+        where_ref: DecisionCitation | None = None,
+        governs: list[str] | None = None,
+        settles: list[str] | None = None,
+        reference: DecisionReference | None = None,
+    ) -> dict[str, Any]:
+        """Record who, exact_words, where_ref (chat or github_comment), governs and settles.
+        Alternatively pass only reference={entry_id} for an unverified locator with no approval.
+        """
+        if reference is not None:
+            return await execute_command(
+                ctx, "decide", request_id, {"reference": reference.model_dump()}
+            )
+        if where_ref is None or governs is None or settles is None:
+            return err("invalid", "a decision requires where_ref, governs and settles")
+        return await decide(ctx, who, exact_words, where_ref, governs, settles, request_id)
+
+    async def ask_or_reference(
+        ctx: Context[Any, Request],
+        request_id: str,
+        issue: StrictInt | None = None,
+        text: str = "",
+        options: list[str] | None = None,
+        comment_id: StrictInt | None = None,
+        reference: AskReference | None = None,
+    ) -> dict[str, Any]:
+        """Record issue, text, options and comment_id against a projected GitHub comment.
+        Alternatively pass only reference with entry_id and optional posted_at and option_count.
+        """
+        if reference is not None:
+            return await execute_command(
+                ctx, "ask", request_id, {"reference": reference.model_dump(exclude_unset=True)}
+            )
+        if issue is None or options is None or comment_id is None:
+            return err("invalid", "an ask requires issue, options and comment_id")
+        return await ask(ctx, issue, text, options, comment_id, request_id)
+
+    server.tool(name="decide")(decide_or_reference if decision_log_projects else decide)
+    server.tool(name="ask")(ask_or_reference if decision_log_projects else ask)
+
+    if decision_log_projects and decision_log_projects != frozenset(project_ids):
+        # One daemon serves several projects. Reuse the SDK's original schemas
+        # without mutating the shared registry or advertising another project's option.
+        copies = MCPServer[None]("plotroom")
+        copies.tool()(decide)
+        copies.tool()(ask)
+
+        async def project_forms(
+            ctx: ServerRequestContext[Any, Any], call_next: CallNext
+        ) -> HandlerResult:
+            result = await call_next(ctx)
+            if ctx.method == "tools/list" and ctx.request is not None and isinstance(result, dict):
+                caller: ProjectRequest = ctx.request.state.plotroom
+                if caller.identity.project_id not in decision_log_projects:
+                    defaults = {
+                        tool.name: tool.model_dump(mode="json", by_alias=True, exclude_none=True)
+                        for tool in await copies.list_tools()
+                    }
+                    result["tools"] = [defaults.get(tool["name"], tool) for tool in result["tools"]]
+            return result
+
+        server.middleware.append(project_forms)
 
     @server.tool()
     async def asks(  # pyright: ignore[reportUnusedFunction]

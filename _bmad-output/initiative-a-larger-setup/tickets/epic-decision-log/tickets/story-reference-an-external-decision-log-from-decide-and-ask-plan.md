@@ -3,14 +3,14 @@ title: Reference an external decision log from decide and ask
 type: feature
 ticket: 97
 created: '2026-12-19'
-status: in-progress
+status: built
 baseline_revision: 'feb0c41890dc92cbbb761470218f557aec6ec2db'
 route: full
 route_source: auto
 risk: high
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick, adversarial]
 review_loop_iteration: 0
 context: [AGENTS.md, _bmad-output/initiative-a-larger-setup/tickets/epic-decision-log/tickets/story-reference-an-external-decision-log-from-decide-and-ask.md]
 ---
@@ -48,10 +48,10 @@ Paths under `src/plotroom/` unless indicated.
 
 - [x] Add failing cases in `tests/test_decision_log*.py` for the matrix, both transports, mixed search, backfill, default copies, goals and settlement.
 - [x] Implement pure pattern and metadata checks, rendering and reference ask conditions in `core/decision_log.py`. Add dedicated operations in `adapters/store_sqlite/decision_log_sql.py`.
-- [ ] After story 96 lands, merge main. Add an additive revision under `adapters/store_sqlite/migrations/versions/` and prove backup and upgrade in `tests/test_migrations.py`.
-- [ ] Wire `ports/store.py`, SQLite `store.py` and `ledger_sql.py`, the unit of work, ledger, command handlers and project settings. Reconcile pending reference asks on write and tick independently of GitHub.
-- [ ] Index identifiers only with private visibility in `core/search_sources.py` and SQLite `backfill_sql.py`. Preserve pending state across indexing.
-- [ ] Update `README.md`, `docs/tools.md` and story status. Review adversarially and verify the integrated change before opening one PR.
+- [x] After story 96 lands, merge main. Add an additive revision under `adapters/store_sqlite/migrations/versions/` and prove backup and upgrade in `tests/test_migrations.py`.
+- [x] Wire `ports/store.py`, SQLite `store.py` and `ledger_sql.py`, the unit of work, ledger, command handlers and project settings. Reconcile pending reference asks on write and tick independently of GitHub.
+- [x] Index identifiers only with private visibility in `core/search_sources.py` and SQLite `backfill_sql.py`. Preserve pending state across indexing.
+- [x] Update `README.md`, `docs/tools.md` and story status. Review adversarially and verify the integrated change before opening one PR.
 
 ### Acceptance Criteria
 
@@ -68,15 +68,30 @@ The isolated rules and SQLite adapter use a single `{entry_id}` placeholder and 
 
 Before integration, 46 existing human queue, transport and search tests and 57 standalone rules cases passed. The new ledger and configuration tests exposed the missing catalog parameter and setting validation as expected. Full verification follows the shared-file handoff.
 
+After merging story 96, added revision `0039` on `0038`. The separate table references only verified decisions for settlement. The configured catalog accepts the reference form, and the default MCP server retains the full-copy signatures. A legacy upgrade test caught an unconditional tick read of the new table. Ticks now refresh references only in opted-in projects. Each private search kind pages full copies and entry IDs together. A separate checkpoint had delayed semantic search after the copy checkpoint completed.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Six findings across two reviews. All six were medium severity and patched. No high, low, false, uncertain or deferred findings.
+
+| Review | Finding | Evidence and action |
+|---|---|---|
+| Quick | Project discovery | A plain project advertised optional copy fields when its neighbor opted in. Use its original tool schemas and test both projects in one daemon. |
+| Quick | Disabled retries | A saved receipt returned its locator after removing the pattern. Check project opt-in before returning it. |
+| Quick | Encoded object | HTTP and stdio accepted a JSON string containing a reference. Validate the raw object before SDK parsing. |
+| Quick | Early dates | Platform-specific year padding could produce an unreadable posting time. Use UTC ISO formatting and exercise year 0001. |
+| Adversarial | Reference shape | SDK pre-parsing bypassed object validation on fresh calls and retries. The dispatch guard covers both commands before receipt lookup. |
+| Adversarial | Opt-out | Both commands replayed a disabled project's receipt. Regression coverage now checks refusal and separate access to historical lists. |
 
 ## Design Notes
 
 Use a closed reference object with an entry ID and optional ask metadata. Keep external records separate from the tables that assert verified words. Use explicit ask metadata so recording time never substitutes for posting time.
 
 ## Verification
+
+The final Python 3.14 run passed all 3,978 tests, including 138 targeted cases for decision logs, human queue behavior and migrations. Ruff lint and formatting, Pyright and the dependency check passed.
 
 - `uv run python -m pytest tests/test_decision_log*.py tests/test_human_queue.py tests/test_migrations.py` covers reference and upgrade fixtures.
 - `uv run ruff check src tests`, `uv run ruff format --check src tests`, `uv run pyright`, `uv run python tests/depcheck.py` and `uv run python -m pytest -n 4 --dist worksteal` must pass after integration.

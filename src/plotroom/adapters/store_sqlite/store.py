@@ -27,6 +27,7 @@ from plotroom.adapters.store_sqlite import (
     backfill_sql,
     budgets_sql,
     checklists_sql,
+    decision_log_sql,
     embedding_sql,
     github_sql,
     goals_sql,
@@ -63,6 +64,7 @@ from plotroom.core.actions import Action, QueuedAction
 from plotroom.core.ask_checks import Ask
 from plotroom.core.claims import Claim
 from plotroom.core.conflicts import conflict_page
+from plotroom.core.decision_log import DecisionLogRef, ReferenceKind
 from plotroom.core.events import Event, LedgerError
 from plotroom.core.github import (
     SNAPSHOT_HEALTH,
@@ -594,6 +596,12 @@ class SqliteStore:
                 return snapshot
             page = await conflict_page(tx, repository, number, conflict_offset)
             return replace(snapshot, textual_conflicts=page)
+
+    async def list_references(
+        self, kind: ReferenceKind, stale_only: bool = False
+    ) -> list[DecisionLogRef]:
+        async with self._engine.connect() as connection:
+            return await decision_log_sql.list_references(connection, kind, stale_only)
 
     async def list_decisions(self, governs: str | None) -> list[Decision]:
         async with self._engine.connect() as connection:

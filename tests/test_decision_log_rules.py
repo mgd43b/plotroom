@@ -179,6 +179,18 @@ def test_render_preserves_metadata_and_condition_boundaries(tmp_path: Path) -> N
     assert not any(reference_conditions(settled, now=NOW, stale_days=1).values())
 
 
+def test_explicit_early_year_survives_storage_and_reconciliation() -> None:
+    ref = make_reference(
+        "ask",
+        {"reference": {"entry_id": "a", "posted_at": "0001-01-01T00:00:00Z"}},
+        pattern=PATTERN,
+        recorded_by="orchestrator",
+        now=NOW,
+    )
+    assert ref.posted_at == "0001-01-01T00:00:00.000000Z"
+    assert reference_conditions(ref, now=NOW, stale_days=7)[ASK_STALE]
+
+
 def test_missing_metadata_remains_unknown_even_after_recording_date_ages() -> None:
     ask = make_reference(
         "ask",

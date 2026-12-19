@@ -33,6 +33,7 @@ def fixture_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
         image_jobs: tuple[str, ...] = (),
         lane_idle_minutes: int = 15,
         human_login: str | None = None,
+        decision_log: str | None = None,
         openrouter_bindings: Mapping[str, str] | None = None,
         check_openrouter_cap: Callable[[str, float], Awaitable[bool]] | None = None,
     ) -> Catalog:

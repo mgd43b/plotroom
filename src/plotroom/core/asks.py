@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from plotroom.core.ask_checks import ASK_ITEMS, Ask, ask_conditions, comment_time
+from plotroom.core.decision_log import DecisionLogRef
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.github_projection import (
     ISSUES,
@@ -116,8 +117,13 @@ async def reconcile_asks(
                 await uow.clear_item(kind, ask.ask_id)
 
 
-async def settle_asks(uow: UnitOfWork, asks: list[Ask], decision_id: str) -> None:
+async def settle_asks(uow: UnitOfWork, asks: list[Ask | DecisionLogRef], decision_id: str) -> None:
     for ask in asks:
-        await uow.save_ask(replace(ask, settled_by=decision_id))
+        if isinstance(ask, DecisionLogRef):
+            ask_id = ask.id
+            await uow.settle_reference_ask(ask_id, decision_id)
+        else:
+            ask_id = ask.ask_id
+            await uow.save_ask(replace(ask, settled_by=decision_id))
         for kind in ASK_ITEMS:
-            await uow.clear_item(kind.name, ask.ask_id)
+            await uow.clear_item(kind.name, ask_id)

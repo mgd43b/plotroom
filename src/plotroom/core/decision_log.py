@@ -3,7 +3,7 @@
 import re
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
@@ -12,6 +12,7 @@ from plotroom.core.events import LedgerError, format_time
 
 type ReferenceKind = Literal["ask", "decision"]
 
+REFERENCE_PREFIXES = {"decision": "dec_ref_", "ask": "ask_ref_"}
 _SLOT = "{entry_id}"
 _ENTRY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -108,7 +109,9 @@ def reference_fields(
         try:
             if not isinstance(posted, str) or not _TIMESTAMP.fullmatch(posted):
                 raise ValueError
-            posted = format_time(datetime.fromisoformat(posted))
+            # isoformat pads years to four digits on every platform.
+            utc = datetime.fromisoformat(posted).astimezone(UTC)
+            posted = utc.isoformat(timespec="microseconds").replace("+00:00", "Z")
         except ValueError, OverflowError:
             raise LedgerError("invalid", "posted_at must be an RFC 3339 timestamp") from None
     return entry, posted, count
@@ -130,9 +133,8 @@ def make_reference(
     except ValueError:
         raise LedgerError("invalid", "invalid project decision_log pattern") from None
     # A private search hit includes the local ID even when its excerpt is truncated.
-    prefix = "ask_ref" if kind == "ask" else "dec_ref"
     return DecisionLogRef(
-        f"{prefix}_{uuid.uuid7()}",
+        f"{REFERENCE_PREFIXES[kind]}{uuid.uuid7()}",
         kind,
         entry,
         locator,

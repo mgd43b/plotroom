@@ -6,14 +6,38 @@ from typing import Any
 
 import pytest
 
-from conftest import write_config
+from conftest import authenticated_client, write_config
 from patience import hang_guard
 from plotroom.app.config import ConfigError, load_config
+from plotroom.app.serve import Daemon
+from test_daemon import bearer, run_daemon, stop
 from test_epic3_e2e import REPO, LocalPlotroom, tools
 from test_epic3_e2e import local_plotroom as local_plotroom
 from test_epic7_e2e import HUMAN, RECENT, ask_items, comment, issue, observe_github
 from test_epic7_e2e import queue_plotroom as queue_plotroom
 from test_transport_contract import connection, message
+
+
+async def test_mixed_projects_advertise_only_their_own_forms(tmp_path: Path) -> None:
+    path = write_config(tmp_path, projects=("plain", "linked"))
+    with path.open("a", encoding="utf-8") as file:
+        file.write('decision_log = "decisions/{entry_id}.md"\n')
+    config = load_config(path, {})
+    tokens = {name: bearer(config, name) for name in config.projects}
+    daemon = Daemon(config)
+    task, port = await run_daemon(daemon)
+    try:
+        for name in ("plain", "linked", "plain"):
+            async with authenticated_client(f"http://127.0.0.1:{port}/mcp", tokens[name]) as client:
+                schemas = {
+                    tool.name: tool.input_schema for tool in (await client.list_tools()).tools
+                }
+                for command in ("decide", "ask"):
+                    schema = schemas[command]
+                    assert ("reference" in schema["properties"]) == (name == "linked")
+                    assert (schema["required"] == ["request_id"]) == (name == "linked")
+    finally:
+        await stop(daemon, task)
 
 
 def test_invalid_config_does_not_echo_destination(tmp_path: Path) -> None:
@@ -23,6 +47,57 @@ def test_invalid_config_does_not_echo_destination(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="decision_log") as exc:
         load_config(config, {})
     assert "secret.example" not in str(exc.value)
+
+
+@pytest.mark.parametrize("transport", ["http", "stdio"])
+async def test_small_github_project_keeps_full_copy_contract(
+    queue_plotroom: LocalPlotroom, transport: str
+) -> None:
+    async with (
+        hang_guard(),
+        queue_plotroom.serve() as (endpoint, ledger),
+        connection(endpoint, transport, "modern") as send,
+        tools(endpoint, transport) as call,
+    ):
+        listed = await send(message("modern", 1, "tools/list"))
+        schemas = {tool["name"]: tool["inputSchema"] for tool in listed["result"]["tools"]}
+        for name, fields in (
+            ("ask", {"issue", "comment_id", "text", "options", "request_id"}),
+            ("decide", {"who", "exact_words", "where_ref", "governs", "settles", "request_id"}),
+        ):
+            assert set(schemas[name]["properties"]) == fields
+            assert set(schemas[name]["required"]) == fields
+        words = "  Café\r\nAnswer  "
+        await observe_github(
+            ledger, [issue(1, comments=1)], (comment(1, 101, words, HUMAN, RECENT),)
+        )
+        ask = await call(
+            "ask", issue=1, comment_id=101, text=words, options=["A"], request_id="ask"
+        )
+        args = {
+            "who": HUMAN,
+            "where_ref": {
+                "kind": "github_comment",
+                "repository": REPO,
+                "issue": 1,
+                "comment_id": 101,
+            },
+            "governs": [f"{REPO}#1"],
+            "settles": [ask["ask_id"]],
+        }
+        await call(
+            "decide",
+            request_id="mismatch",
+            exact_words=words.replace("\r", ""),
+            error="invalid",
+            **args,
+        )
+        decision = await call("decide", request_id="reply", exact_words=words, **args)
+        assert (await call("asks"))["asks"][0]["settled_by"] == decision["decision_id"]
+        assert (await call("decisions"))["decisions"][0]["exact_words"] == words
+        hits = (await call("search", text="Café", kinds=["decision", "ask"]))["hits"]
+        assert {hit["id"] for hit in hits} == {decision["decision_id"], ask["ask_id"]}
+        assert all(hit["excerpt"] == words and "mode" not in hit for hit in hits)
 
 
 @pytest.mark.parametrize("transport", ["http", "stdio"])
@@ -52,6 +127,8 @@ async def test_authenticated_reference_and_verbatim_copy(
         async with connection(endpoint, transport, "modern") as send:
             malformed: list[tuple[str, dict[str, Any]]] = [
                 ("decide", {"reference": ref, "project": "foreign"}),
+                ("decide", {"reference": json.dumps(ref)}),
+                ("ask", {"reference": json.dumps(ref)}),
                 ("ask", {"reference": {**ref, "project": "foreign"}}),
                 ("ask", {"reference": ref, "text": "invented"}),
                 ("decide", {"reference": ref, "exact_words": "invented"}),
@@ -83,9 +160,12 @@ async def test_authenticated_reference_and_verbatim_copy(
         assert (await call("asks"))["asks"] == [ask]
         assert (await call("decisions"))["decisions"] == [dec]
         assert (await worker("search", text="entry77"))["hits"] == []
-        assert {
-            (hit["kind"], hit["excerpt"]) for hit in (await call("search", text="entry77"))["hits"]
-        } == {("decision", "entry77"), ("ask", "entry77")}
+        hits = (await call("search", text="entry77"))["hits"]
+        assert {(hit["kind"], hit["excerpt"]) for hit in hits} == {
+            ("decision", "entry77"),
+            ("ask", "entry77"),
+        }
+        assert all(hit["mode"] == "reference" and hit["verified"] is False for hit in hits)
 
         async def goal(decision_id: str) -> bool:
             await call(

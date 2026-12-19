@@ -24,6 +24,7 @@ from plotroom.core.catalog import Catalog
 from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
 from plotroom.core.claims import OVERLAP_KINDS, Claim
 from plotroom.core.commands import Command, CommandError, CommandRegistry
+from plotroom.core.decision_log import DecisionLogRef, ReferenceKind
 from plotroom.core.events import AppendResult, EventKind, EventRegistry, FieldSpec, NewEvent
 from plotroom.core.events import Event as StoredEvent
 from plotroom.core.github import (
@@ -186,6 +187,7 @@ class _MemoryTransaction:
         self.triggers: dict[str, Trigger] = {}
         self.decisions: list[Decision] = []
         self.asks: dict[str, Ask] = {}
+        self.references: dict[str, DecisionLogRef] = {}
         self.goals: dict[str, StoredGoal] = {}
         self.lanes: dict[str, Lane] = {}
         self.budgets: dict[str, Budget] = {}
@@ -607,6 +609,23 @@ class _MemoryTransaction:
         self._live()
         return copy.deepcopy(self.triggers.get(trigger_id))
 
+    async def insert_reference(self, ref: DecisionLogRef) -> None:
+        self._live()
+        self.references[ref.id] = ref
+
+    async def find_reference_ask(self, ask_id: str) -> DecisionLogRef | None:
+        self._live()
+        ref = self.references.get(ask_id)
+        return ref if ref and ref.kind == "ask" else None
+
+    async def settle_reference_ask(self, ask_id: str, decision_id: str) -> None:
+        self._live()
+        self.references[ask_id] = replace(self.references[ask_id], settled_by=decision_id)
+
+    async def pending_reference_asks(self) -> list[DecisionLogRef]:
+        self._live()
+        return [r for r in self.references.values() if r.kind == "ask" and r.settled_by is None]
+
     async def insert_decision(self, decision: Decision) -> None:
         self._live()
         self.decisions.append(copy.deepcopy(decision))
@@ -831,6 +850,7 @@ class MemoryStore:
         self._triggers: dict[str, Trigger] = {}
         self._decisions: list[Decision] = []
         self._asks: dict[str, Ask] = {}
+        self._references: dict[str, DecisionLogRef] = {}
         self._goals: dict[str, StoredGoal] = {}
         self._lanes: dict[str, Lane] = {}
         self._budgets: dict[str, Budget] = {}
@@ -876,6 +896,7 @@ class MemoryStore:
         tx.triggers = copy.deepcopy(self._triggers)
         tx.decisions = copy.deepcopy(self._decisions)
         tx.asks = self._asks.copy()
+        tx.references = self._references.copy()
         tx.goals = self._goals.copy()
         tx.lanes = self._lanes.copy()
         tx.budgets = self._budgets.copy()
@@ -906,6 +927,7 @@ class MemoryStore:
             self._triggers = tx.triggers
             self._decisions = tx.decisions
             self._asks = tx.asks
+            self._references = tx.references
             self._goals = tx.goals
             self._lanes = tx.lanes
             self._budgets = tx.budgets
@@ -1133,6 +1155,20 @@ class MemoryStore:
         reader.fetch_cursors = self._fetch_cursors
         reader.freeze_reason = self._freeze_reason
         return await load_gate_snapshot(reader, repository, number)
+
+    async def list_references(
+        self, kind: ReferenceKind, stale_only: bool = False
+    ) -> list[DecisionLogRef]:
+        stale = {
+            i.subject_ref
+            for i in self._items.values()
+            if i.kind == ASK_STALE and i.state != "closed"
+        }
+        return [
+            r
+            for r in self._references.values()
+            if r.kind == kind and (not stale_only or r.id in stale)
+        ]
 
     async def list_decisions(self, governs: str | None) -> list[Decision]:
         return [
