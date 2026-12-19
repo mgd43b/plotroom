@@ -617,6 +617,12 @@ class UnitOfWork:
 
             if self.pickup:
                 await self.pickups.remove_monitor(lane.id)
+                if lane.state == "archived" and lane.worker not in self.pickup.shared_workers:
+                    remaining = await self.worker_lanes(lane.worker)
+                    if len(remaining) == 1:
+                        await self.pickups.resume(
+                            remaining[0].id, self.now(), self.pickup.policy.retries
+                        )
             if WORKER_STOPPED.name in self._items:
                 stop = await self.active_item(WORKER_STOPPED.name, lane.id)
                 if stop and (lane.state == "archived" or stop.context["reason"] == "heartbeat_gap"):

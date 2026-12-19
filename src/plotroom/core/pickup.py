@@ -178,7 +178,11 @@ async def reserve_delivery(
     ):
         return None
     retry_at = pickup.deadline if now < pickup.deadline else now + policy.retry_interval
-    return replace(pickup, attempts=pickup.attempts + 1, retry_at=retry_at)
+    return replace(
+        pickup,
+        attempts=pickup.attempts + 1,
+        retry_at=retry_at if pickup.attempts < policy.retries else None,
+    )
 
 
 async def can_deliver(
@@ -327,17 +331,19 @@ async def sweep_pickups(uow: UnitOfWork) -> None:
     now = uow.now()
     for row in await uow.pickups.due(now, settings.policy.retries):
         checked = await check_pickup(uow, row, now=now)
-        if checked != row:
-            await uow.pickups.save_pickup(checked)
-        if (
-            checked.attempts <= settings.policy.retries
-            and (checked.retry_at is None or checked.retry_at <= now)
-            and await can_deliver(
+        if checked.attempts <= settings.policy.retries and (
+            checked.retry_at is None or checked.retry_at <= now
+        ):
+            ready = await can_deliver(
                 uow,
                 checked,
                 routes=settings.routes,
                 board=settings.board,
                 shared_workers=settings.shared_workers,
             )
-        ):
-            await uow.pickups.requeue(checked.action_key, await uow.allocate_seq())
+            # Retire blocked work until a recovery or binding change. Keep the schedule
+            # if the current sender still holds a lease and might complete it later.
+            if not ready or await uow.pickups.requeue(checked.action_key, await uow.allocate_seq()):
+                checked = replace(checked, retry_at=None)
+        if checked != row:
+            await uow.pickups.save_pickup(checked)

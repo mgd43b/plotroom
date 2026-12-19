@@ -58,8 +58,8 @@ class SqlitePickups:
             text("""
                 SELECT * FROM urgent_pickups
                 WHERE picked_up_at IS NULL AND deadline <= :now
-                  AND (miss_item IS NULL OR attempts=0
-                       OR (retry_at <= :now AND attempts <= :retries))
+                  AND (miss_item IS NULL OR retry_at IS NOT NULL)
+                  AND (miss_item IS NULL OR (retry_at <= :now AND attempts <= :retries))
                 ORDER BY deadline, message
             """),
             {"now": format_time(now), "retries": retries},
@@ -145,20 +145,35 @@ class SqlitePickups:
             params,
         )
 
-    async def requeue(self, key: str, seq: int) -> None:
-        """Wake only a completed delivery. A pending or leased row already owns the key."""
+    async def resume(self, lane: str, now: datetime, retries: int) -> None:
+        """Reconsider a paused lane once on recovery or removal of a competing binding."""
         await self._live().execute(
             text("""
+                UPDATE urgent_pickups SET retry_at=:now
+                WHERE lane=:lane AND picked_up_at IS NULL AND miss_item IS NOT NULL
+                  AND retry_at IS NULL AND attempts<=:retries AND channel IS NOT NULL
+            """),
+            {"lane": lane, "now": format_time(now), "retries": retries},
+        )
+
+    async def requeue(self, key: str, seq: int) -> bool:
+        """Wake only a completed delivery. A pending or leased row already owns the key."""
+        outbox = await self._live().execute(
+            text("""
                 UPDATE claude_outbox SET done=0, seq=:seq, lease_id=NULL, expires_at=NULL
-                WHERE action_key=:key AND done=1
+                WHERE action_key=:key AND done=1 RETURNING action_key
             """),
             {"key": key, "seq": seq},
         )
-        await self._live().execute(
+        if outbox.first() is not None:
+            return True
+        action = await self._live().execute(
             text("""
                 UPDATE actions SET state='pending'
                 WHERE action_key=:key AND state='done'
                   AND NOT EXISTS (SELECT 1 FROM claude_outbox WHERE action_key=:key)
+                RETURNING action_key
             """),
             {"key": key},
         )
+        return action.first() is not None

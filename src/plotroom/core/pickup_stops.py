@@ -107,8 +107,10 @@ async def worker_status(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]
         raise LedgerError("not_found", "unknown lane")
     monitor = LaneMonitor(lane.id, lane.worker, uow.now())
     monitor = await report_worker(uow, monitor, args["status"])
-    if args["status"] == "recovered" and uow.pickup and uow.pickup.policy.heartbeat:
-        await uow.pickups.save_monitor(monitor)
+    if args["status"] == "recovered" and uow.pickup:
+        await uow.pickups.resume(lane.id, uow.now(), uow.pickup.policy.retries)
+        if uow.pickup.policy.heartbeat and lane.work_items:
+            await uow.pickups.save_monitor(monitor)
     return {"lane": lane.id, "status": args["status"]}
 
 

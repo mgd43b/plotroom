@@ -296,3 +296,78 @@ async def test_losing_last_assignment_retires_gap_without_waiting_for_tick(tmp_p
         await ledger.run("system", release_last)
         assert not await items(ledger, WORKER_STOPPED.name)
         assert not await ledger.run("system", lambda uow: uow.pickups.monitors())
+
+
+@pytest.mark.parametrize("charged", [False, True])
+async def test_missed_pickups_leave_the_scan_until_sibling_archives(
+    tmp_path: Path, charged: bool
+) -> None:
+    clock = FixedClock()
+    async with project(tmp_path, clock) as ledger:
+        await start(ledger)
+        row = await send(ledger)
+        runner = runtime(ledger, clock)
+        if charged:
+            assert await runner.run_one_action()
+            first = await lease(ledger, "desktop", "first")
+            assert first
+            await ledger.execute("drain", "outbox_done", "completed", {"act_id": first["act_id"]})
+        await start(ledger, "desktop", "sibling", "#2")
+        if not charged:
+            assert await runner.run_one_action()
+        clock.advance(10)
+        await tick(ledger)
+        assert len(await items(ledger)) == 1
+        clock.advance(3600)
+        assert not await ledger.run(
+            "system", lambda uow: uow.pickups.due(clock.now(), POLICY.retries)
+        )
+        assert not await lease(ledger, "desktop", "blocked")
+    async with project(tmp_path, clock) as ledger:
+        await ledger.execute("orchestrator", "lane_archive", "archive", {"lane": "sibling"})
+        await tick(ledger)
+        if not charged:
+            assert await runtime(ledger, clock).run_one_action()
+        current = await lease(ledger, "desktop", "resumed")
+        assert current
+        assert current["action_key"] == row.action_key
+        assert (await stored(ledger, row.message)).attempts == 1 + int(charged)
+
+
+async def test_shared_route_never_repeatedly_scans_a_miss(tmp_path: Path) -> None:
+    clock = FixedClock()
+    async with project(tmp_path, clock, shared=frozenset({"desktop"})) as ledger:
+        await start(ledger)
+        await send(ledger)
+        assert await runtime(ledger, clock).run_one_action()
+        clock.advance(10)
+        await tick(ledger)
+        clock.advance(3600)
+        assert not await ledger.run(
+            "system", lambda uow: uow.pickups.due(clock.now(), POLICY.retries)
+        )
+        assert len(await items(ledger)) == 1
+
+
+@pytest.mark.parametrize("worker", ["relay", "desktop"])
+async def test_completion_after_miss_keeps_next_retry(tmp_path: Path, worker: str) -> None:
+    clock = FixedClock()
+    async with project(tmp_path, clock, bridged=True) as ledger:
+        await start(ledger, worker)
+        row = await send(ledger)
+        if worker == "desktop":
+            assert await runtime(ledger, clock).run_one_action()
+        first = await lease(ledger, worker, "initial")
+        assert first
+        clock.advance(10)
+        await tick(ledger)
+        assert not await lease(ledger, worker, "busy")
+        role, command = (
+            ("drain", "outbox_done") if worker == "desktop" else ("bridge", "bridge_done")
+        )
+        await ledger.execute(role, command, "done", {"act_id": first["act_id"]})
+        clock.advance(5)
+        await tick(ledger)
+        retry = await lease(ledger, worker, "retry")
+        assert retry
+        assert retry["action_key"] == row.action_key

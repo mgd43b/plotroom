@@ -92,6 +92,8 @@ Both reviews traced the project writer, delivery adapters and board projections.
 | Adversarial | Medium | Persisted alerts became unmanageable after disabling pickup. Verify ack after reopening with no policy. |
 | Adversarial | Medium | A lane without work could never report a fresh heartbeat. Exercise removal of the final assignment and preserve explicit stops until recovery or archive. |
 
+PR review confirmed a medium performance issue. A miss without a first delivery, or a retry blocked by an ownership change, could stay in every sweep. The deadline query now reads only unchecked misses and scheduled retries, backed by a partial index. Recovery and the removal of a competing lane binding can schedule a fresh check. Tests first reproduced repeated scans for a shared worker and both initial and previously attempted sends. Both lease paths also keep the next retry scheduled if the current sender completes after the deadline. All 87 pickup and migration tests passed after the patch.
+
 ## Verification
 
 First pass on Python 3.14.10 passed 24 focused tests, Ruff lint and formatting, Pyright on the five new Python files and the core dependency check. Regression tests first reproduced a changed route receiving a retry, a retry after a safety stop, and a snoozed gap hiding a more serious stop. Integration, backup and upgrade, full suite and PR checks remain pending.

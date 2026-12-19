@@ -30,7 +30,15 @@ def upgrade() -> None:
         sa.Column("miss_item", sa.Text, sa.ForeignKey("next_items.id")),
         sa.CheckConstraint("attempts >= 0 AND json_valid(items)"),
     )
-    op.create_index("ix_pickup_deadline", "urgent_pickups", ["picked_up_at", "deadline"])
+    op.create_index(
+        "ix_pickup_deadline",
+        "urgent_pickups",
+        ["deadline", "message"],
+        sqlite_where=sa.text(
+            "picked_up_at IS NULL AND (miss_item IS NULL OR retry_at IS NOT NULL)"
+        ),
+    )
+    op.create_index("ix_pickup_lane", "urgent_pickups", ["lane", "picked_up_at"])
     op.create_table(
         "lane_monitors",
         sa.Column("lane", sa.Text, sa.ForeignKey("lanes.id"), primary_key=True),
