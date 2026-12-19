@@ -254,7 +254,9 @@ Each pass checks up to 32 comparisons and 8 pending links with at most four conc
 commands. Each command has ten seconds. An unfinished check, missing object or timeout leaves
 the result `unknown` for another pass. Before reporting `clean`, Plotroom checks that both heads'
 trees and blobs are available, even for a fast-forward. It reuses completed results while the
-pins match.
+pins match. When the mirror is reenabled, Plotroom checks the stored pins before showing
+advice. Changed pairs stay `unknown` until the mirror checks them again. Retrying
+`lane_start` with the mirror enabled returns the original assignment with current advice.
 A changed default tip invalidates comparisons against that tip and its candidate. Independent
 PR pairs still use their two heads. At 150 open PRs there are 11,175 pairs and 150 default-tip
 checks, so the first pass gives partial coverage. Git runs outside the ledger writer.

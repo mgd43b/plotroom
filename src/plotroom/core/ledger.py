@@ -571,7 +571,11 @@ class Ledger:
                     if await uow.trains.tracked(self.github_repository, offer.context["number"]):
                         await uow.clear_item(MERGE_READY, offer.subject_ref)
             if self._conflicts:
-                if not self.train_limits:
+                if self.train_limits:
+                    # Heads and the tip can move with the mirror off, even if the
+                    # train feed is identical. Reconcile after publishing that feed.
+                    uow.invalidate_conflicts()
+                else:
                     await set_candidate(uow, self._conflicts.repo, None)
             else:
                 for subject in await uow.active_item_subjects(WARNING):
@@ -1155,6 +1159,13 @@ class Ledger:
                 if command in ("remote_job_start", "remote_job_dispatch_cancel"):
                     # A lost response requires worker reconciliation, never a second grant.
                     return CommandResult({"dispatch": None}, True)
+                if command == "lane_start" and self._conflicts:
+                    # Replay the assignment, but advice describes the current pins.
+                    assignment = dict(receipt["result"])
+                    assignment.pop("textual_conflicts", None)
+                    if warning := await uow.active_item(WARNING, f"lane:{target['lane']}"):
+                        assignment["textual_conflicts"] = warning.context["comparisons"]
+                    return CommandResult(assignment, True)
                 if command in ("bridge_lease", "outbox_lease"):
                     return CommandResult(await replay_lease(uow, receipt["result"]), True)
                 return CommandResult(receipt["result"], True)

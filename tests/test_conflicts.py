@@ -21,7 +21,7 @@ from plotroom.app.runtime import ProjectRuntime
 from plotroom.app.serve import Daemon
 from plotroom.core import unit_of_work
 from plotroom.core.catalog import build_catalog
-from plotroom.core.conflicts import BATCH, PAGE
+from plotroom.core.conflicts import BATCH, PAGE, ConflictMonitor
 from plotroom.core.events import LedgerError
 from plotroom.core.github import PULL_REQUESTS, ObservedPull, apply_pull_poll
 from plotroom.core.github_projection import MAIN, GitHubResource
@@ -237,6 +237,31 @@ async def test_queue_only_stale_answers_and_removal(tmp_path: Path) -> None:
         assert all("candidate" not in row for row in await details(ledger, 3))
 
 
+async def test_late_conflict_cannot_replace_newer_clean_result(tmp_path: Path) -> None:
+    slow = Mirror()
+    slow.resume.clear()
+    store = SqliteStore("demo", tmp_path)
+    try:
+        async with project(tmp_path, Mirror()) as ledger:
+            await main(ledger)
+            await poll(ledger, pr(1), pr(2))
+            old = ConflictMonitor(REPO, slow, store)
+            pending = asyncio.create_task(old.refresh(ledger))
+            try:
+                await asyncio.wait_for(slow.started.wait(), 2)
+                await poll(ledger, pr(1, head=sha(77)))
+                await ledger.refresh_conflicts()
+                fresh = await details(ledger, 1)
+                assert [row["result"] for row in fresh] == ["clean", "clean"]
+            finally:
+                slow.resume.set()
+                await pending
+            assert await details(ledger, 1) == fresh
+            assert not await items(ledger, "textual_conflict")
+    finally:
+        await store.close()
+
+
 async def test_exact_cache_moves_bounded_work_and_pages(tmp_path: Path) -> None:
     mirror = Mirror()
     async with project(tmp_path, mirror) as ledger:
@@ -302,7 +327,10 @@ async def test_before_and_after_lane_assignment_replay_gate_and_default_off(tmp_
             await ledger.merge_gate("worker:dev", 1)
         await poll(ledger, pr(1, closed=True))
         assert not await items(ledger, "textual_conflict")
-        assert await start(ledger, 2) == result
+        # The assignment is immutable. Replaying it must not revive a closed peer.
+        assert await start(ledger, 2) == {
+            k: v for k, v in result.items() if k != "textual_conflicts"
+        }
         await ledger.refresh_conflicts()
         assert not await items(ledger, "remerge_now")
 

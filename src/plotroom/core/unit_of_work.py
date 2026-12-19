@@ -298,7 +298,10 @@ class UnitOfWork:
         )
         if candidates != view.candidates:
             await self.conflicts.set_candidates(repository, candidates)
-            self._conflicts_changed = True
+            self.invalidate_conflicts()
+
+    def invalidate_conflicts(self) -> None:
+        self._conflicts_changed = True
 
     async def refresh_conflicts(self) -> None:
         if self.conflict_repository and self._conflicts_changed:
