@@ -2,6 +2,7 @@
 tracker_id: "milestone/2"
 remote: "https://github.com/mgd43b/plotroom/milestone/2"
 tracker_status: open
+status: in-progress
 type: initiative
 title: "A larger setup"
 parent: none
@@ -78,6 +79,13 @@ C6 and the Human words convention continue to govern every full-copy record. Sto
 - baseline — _bmad-output/initiative-orchestration-control-plane/initiative-orchestration-control-plane.md, Requirements and Constraints
 - architecture — _bmad-output/initiative-orchestration-control-plane/architecture-orchestration-control-plane/architecture-orchestration-control-plane.md, AD-1 through AD-19 and Consistency Conventions
 - review — _bmad-output/initiative-a-larger-setup/tickets/write-list-2026-12-19-a-larger-setup.md, decisions and lane order
+
+## Closure review
+
+The [2026-12-19 review](tickets/write-list-2026-12-19-retrospective-candidates.md) records the
+0.11.0 release comparison and integrated fixture. Five epics met their declared checks.
+The initiative remains open for stale conflict advice after restoring the mirror (R3)
+and loss of result recovery across job opt-out and lane archival (R8).
 
 ## Notes
 

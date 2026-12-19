@@ -10,7 +10,7 @@ hitl: false
 risk: high
 tracker_id: "516"
 remote: "https://github.com/mgd43b/plotroom/issues/516"
-tracker_status: review
+tracker_status: done
 status: built
 ---
 

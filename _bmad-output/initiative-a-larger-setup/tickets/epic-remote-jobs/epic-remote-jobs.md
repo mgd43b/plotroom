@@ -1,7 +1,8 @@
 ---
 tracker_id: "510"
 remote: "https://github.com/mgd43b/plotroom/issues/510"
-tracker_status: backlog
+tracker_status: in-progress
+status: in-progress
 type: epic
 title: "Durable remote jobs"
 parent: initiative-a-larger-setup

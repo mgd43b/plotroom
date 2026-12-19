@@ -1,7 +1,8 @@
 ---
 tracker_id: "508"
 remote: "https://github.com/mgd43b/plotroom/issues/508"
-tracker_status: backlog
+tracker_status: done
+status: done
 type: epic
 title: "Stacked trains at the merge gate"
 parent: initiative-a-larger-setup
