@@ -52,6 +52,7 @@ from plotroom.app.portfile import (
     remove_local_socket,
     write_port,
 )
+from plotroom.app.serve import Daemon
 from plotroom.app.tokens import TokenRegistry, select_local_token
 from rawproxy import ERAS, RawProxy, connected, first_request, spawn_proxy
 
@@ -1064,6 +1065,69 @@ async def test_a_daemon_that_cannot_start_is_reported_with_its_reason(
     assert "no projects configured" in message
 
 
+async def test_a_small_github_project_keeps_its_default_and_honors_a_free_port(
+    tmp_path: Path, data_dir: Path
+) -> None:
+    path = tmp_path / "config.toml"
+    project = 'data_dir = "data"\n[projects.demo.github]\nrepository = "owner/repo"\n'
+    await asyncio.to_thread(path.write_text, project)
+    config = load_config(path, {})
+    assert config.github["demo"].api_url == "https://api.github.com"
+    assert config.url == "http://127.0.0.1:8765/mcp"
+
+    # Reserve a port without listening. SO_REUSEADDR lets the daemon bind the more
+    # specific loopback address while the reservation keeps other port-zero tests away.
+    with socket.socket() as reservation:
+        reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        reservation.bind(("", 0))
+        port = int(reservation.getsockname()[1])
+        await asyncio.to_thread(path.write_text, f"port = {port}\n{project}")
+        fixed = DaemonLocation(load_config(path, {}))
+        endpoint = await ensure_daemon(fixed, path, env=child_env(), wait=WAIT)
+        assert published(data_dir)[1] == port
+        assert endpoint.url == f"http://127.0.0.1:{port}/mcp"
+
+
+async def test_a_busy_override_fails_without_publication_then_port_zero_works(
+    tmp_path: Path, data_dir: Path, held_port: int
+) -> None:
+    path = write_config(tmp_path, port=0)
+    failed = await asyncio.to_thread(
+        subprocess.run,
+        serve_command(path),
+        env={**child_env(), "PLOTROOM_PORT": str(held_port)},
+        capture_output=True,
+        text=True,
+        timeout=WAIT,
+    )
+    assert failed.returncode != 0
+    assert all(json.loads(line)["msg"] != "serving" for line in failed.stdout.splitlines())
+    assert read_listener(data_dir) is None
+    assert f"port {held_port}" in failed.stdout
+    assert "PLOTROOM_PORT" in failed.stdout
+    assert "top-level" in failed.stdout
+    assert "port = 0" in failed.stdout
+
+    config = load_config(path, {})
+    endpoint = await ensure_daemon(DaemonLocation(config), path, env=child_env(), wait=WAIT)
+    _, actual = published(data_dir)
+    assert actual not in (0, held_port)
+    assert endpoint.url == f"http://127.0.0.1:{actual}/mcp"
+
+
+async def test_a_bind_permission_error_keeps_its_own_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def denied(*args: Any, **kwargs: Any) -> None:
+        raise PermissionError(errno.EACCES, "fixture permission denied")
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "create_server", denied)
+    with pytest.raises(SystemExit):
+        await Daemon(load_config(write_config(tmp_path), {})).run()
+    assert "fixture permission denied" in caplog.text
+    assert "top-level" not in caplog.text
+
+
 @pytest.mark.parametrize("era", ERAS)
 @pytest.mark.parametrize("nonregular_publication", [False, True])
 async def test_something_else_on_the_port_is_reported_and_not_proxied_to(
@@ -1075,10 +1139,16 @@ async def test_something_else_on_the_port_is_reported_and_not_proxied_to(
     with socket.socket() as foreign:
         foreign.bind(("127.0.0.1", 0))
         foreign.listen()
-        config = write_config(tmp_path, port=int(foreign.getsockname()[1]))
+        port = int(foreign.getsockname()[1])
+        config = write_config(tmp_path, port=port)
         message = await first_error(await spawn_proxy("--config", str(config)), era)
     assert "could not start" in message
     assert "address" in message.lower() or "bind" in message.lower()
+    assert f"port {port}" in message
+    assert "in use" in message
+    assert "top-level" in message
+    assert "port = 0" in message
+    assert "PLOTROOM_PORT" not in message
 
 
 @pytest.mark.parametrize("era", ERAS)

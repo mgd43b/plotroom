@@ -21,6 +21,19 @@ def blocks(language: str) -> list[str]:
     return re.findall(rf"```{language}\n(.*?)```", README, re.DOTALL)
 
 
+def test_both_guides_explain_the_port_before_the_first_serve_command() -> None:
+    quick_start = README.split("## Quick start", 1)[1]
+    local = (ROOT / "docs/running.md").read_text().split("## Run your own local instance", 1)[1]
+    for guide in (quick_start, local):
+        before = guide[: guide.index("plotroom serve")].split("<details>", 1)[0]
+        assert "127.0.0.1:8765" in before
+        assert "top-level" in before
+        assert "port = 8766" in before
+        assert "port = 0" in before
+        assert "free port" in before
+        assert "PLOTROOM_PORT" in before
+
+
 def test_the_connect_snippets_use_flags_the_parser_accepts() -> None:
     commands = [
         line[line.rindex("plotroom connect") + len("plotroom ") :]
