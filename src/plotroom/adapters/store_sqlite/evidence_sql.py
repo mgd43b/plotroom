@@ -9,22 +9,29 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from plotroom.core.evidence import Check, CheckKey, Proof, Receipt, Release, Requirements
 
+AFFECTED_GAPS = text("""
+    SELECT DISTINCT json_extract(context, '$.work_item') AS ref
+    FROM next_items
+    WHERE kind = 'evidence_gap' AND state != 'closed'
+      AND json_extract(context, '$.assignment') IN (SELECT value FROM json_each(:keys))
+      AND json_extract(context, '$.work_item') > :after
+    ORDER BY ref LIMIT 64
+""")
+
 
 class SqliteEvidence:
     def __init__(self, live: Callable[[], AsyncConnection]) -> None:
         self._live = live
 
-    async def outstanding(self, after: str) -> tuple[str, ...]:
-        # Keyset pagination remains stable when a request switches to a missing-route item.
+    async def routes_for_lane(self, lane: str) -> tuple[str, ...]:
         rows = await self._live().execute(
-            text("""
-                SELECT DISTINCT json_extract(context, '$.work_item') AS ref
-                FROM next_items WHERE state != 'closed'
-                  AND kind IN ('evidence_request', 'evidence_gap', 'evidence_route_missing')
-                  AND json_extract(context, '$.work_item') > :after
-                ORDER BY ref LIMIT 64
-            """),
-            {"after": after},
+            text("SELECT action_kind FROM routes WHERE lane=:lane"), {"lane": lane}
+        )
+        return tuple(rows.scalars())
+
+    async def affected_gaps(self, after: str, keys: set[str]) -> tuple[str, ...]:
+        rows = await self._live().execute(
+            AFFECTED_GAPS, {"keys": json.dumps(sorted(keys)), "after": after}
         )
         return tuple(rows.scalars())
 
@@ -69,16 +76,27 @@ class SqliteEvidence:
     async def tracked(
         self, after: str, environment: str | None, route: str | None
     ) -> tuple[str, ...]:
+        if route is not None:
+            rows = await self._live().execute(
+                text("""
+                    SELECT DISTINCT r.work_item FROM evidence_requirements r
+                    WHERE r.route=:route AND r.work_item > :after
+                      AND r.version=(SELECT max(version) FROM evidence_requirements
+                                     WHERE work_item=r.work_item)
+                    ORDER BY r.work_item LIMIT 64
+                """),
+                {"after": after, "route": route},
+            )
+            return tuple(rows.scalars())
         rows = await self._live().execute(
             text("""
                 SELECT DISTINCT r.work_item FROM evidence_requirements r
                 WHERE r.work_item > :after AND (:environment IS NULL OR r.environment=:environment)
-                  AND (:route IS NULL OR r.route=:route)
                   AND r.version=(SELECT max(version) FROM evidence_requirements
                                  WHERE work_item=r.work_item)
                 ORDER BY r.work_item LIMIT 64
             """),
-            {"after": after, "environment": environment, "route": route},
+            {"after": after, "environment": environment},
         )
         return tuple(rows.scalars())
 

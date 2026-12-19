@@ -659,3 +659,66 @@ async def test_gap_keeps_missing_owner_visible_across_pages(project: Path) -> No
         assert not await e.uow.active_items(MISSING.name)
         assert len(await e.uow.active_items(REQUEST.name)) == 65
         assert await e.uow.active_items(GAP.name) == [gap]
+
+
+async def test_lane_write_skips_unrelated_evidence(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plotroom.adapters.store_sqlite.evidence_sql import SqliteEvidence
+    from plotroom.core.ledger import Ledger
+
+    async with session(project) as e:
+        await e.track(PLAN)
+        await e.track(Requirements("unrelated", 1, (LOCAL,)))
+    await report(project, replace(UNIT, passed=False, reason="failure"))
+    reads: list[str] = []
+    current = SqliteEvidence.current
+
+    async def traced(store: SqliteEvidence, ref: str) -> Requirements | None:
+        reads.append(ref)
+        return await current(store, ref)
+
+    monkeypatch.setattr(SqliteEvidence, "current", traced)
+    store = SqliteStore("demo", project)
+    policy = replace(POLICY, repository="sample/project")
+    ledger = Ledger(store, register_evidence(build_catalog(policy.workers), policy), FixedClock())
+    ledger.start()
+    try:
+        await ledger.run(
+            "system", lambda uow: uow.save_lane(Lane("fresh", "new", ("#99",), "fresh"))
+        )
+        assert reads == []
+        await ledger.run("system", lambda uow: uow.save_lane(replace(BUILD, work_items=())))
+        assert reads == ["#17"]
+        [gap] = (await ledger.read_next("orchestrator", 0, 10, GAP.name))[1]
+        assert gap.role == "orchestrator"
+        reads.clear()
+        await ledger.run(
+            "system",
+            lambda uow: uow.save_lane(Lane("repair", "other", ("sample/project#17",), "repair")),
+        )
+        assert reads == ["#17"]
+        [gap] = (await ledger.read_next("worker:other", 0, 10, GAP.name))[1]
+        assert gap.context["lane"] == "repair"
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_gap_lookup_uses_partial_index(project: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from plotroom.adapters.store_sqlite.evidence_sql import AFFECTED_GAPS
+
+    store = SqliteStore("demo", project)
+    try:
+        with closing(sqlite3.connect(store.path)) as db:
+            rows = db.execute(
+                "EXPLAIN QUERY PLAN " + str(AFFECTED_GAPS),
+                {"after": "", "keys": json.dumps(["#17"])},
+            )
+            plan = [row[-1] for row in rows]
+        assert any("SEARCH" in step and "ix_evidence_gap_assignment" in step for step in plan), plan
+    finally:
+        await store.close()

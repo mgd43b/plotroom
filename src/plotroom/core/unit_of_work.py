@@ -147,6 +147,9 @@ class UnitOfWork:
         self.pickup = pickup
         self.evidence_definition: Requirements | None = None
         self.changed_routes: set[str] = set()
+        self.changed_owners: set[str] = set()
+        self.changed_assignments: set[str] = set()
+        self.assignment_lanes: set[str] = set()
         self.claim_policy = claim_policy
         self.activity_repository = activity_repository
         self.claim_reads: dict[str, BranchObservation] | None = None
@@ -176,10 +179,6 @@ class UnitOfWork:
         self._tick = False
         self._quiet_items = False
         self._quiet_last: dict[str, Item] = {}
-
-    @property
-    def claims_changed(self) -> bool:
-        return self._claims_changed
 
     @property
     def evidence(self) -> EvidenceStore:
@@ -433,10 +432,12 @@ class UnitOfWork:
         return await self._tx.lane_claims(lane)
 
     async def save_claims(self, claims: list[Claim]) -> None:
+        self.assignment_lanes.update(claim.lane for claim in claims)
         await self._tx.save_claims(claims)
         self._claims_changed = True
 
     async def delete_claims(self, lane: str, globs: list[str] | None = None) -> None:
+        self.assignment_lanes.add(lane)
         await self._tx.delete_claims(lane, globs)
         self._claims_changed = True
 
@@ -622,9 +623,19 @@ class UnitOfWork:
         await self._tx.save_fetch_retry(repository, resource, retry)
 
     async def save_lane(self, lane: Lane) -> None:
-        if self.conflict_repository and not self._conflicts_changed:
+        from plotroom.core.evidence import REQUEST
+
+        check_conflicts = self.conflict_repository and not self._conflicts_changed
+        if check_conflicts or REQUEST.name in self._items:
             old = await self._tx.find_lane(lane.id)
-            self._conflicts_changed = old is None or _lane_routing(old) != _lane_routing(lane)
+            if check_conflicts:
+                self._conflicts_changed = old is None or _lane_routing(old) != _lane_routing(lane)
+            if REQUEST.name in self._items:
+                if old is None or (old.state == "archived") != (lane.state == "archived"):
+                    self.changed_owners.add(lane.id)
+                before = set(old.work_items) if old and old.state != "archived" else set[str]()
+                after = set(lane.work_items) if lane.state != "archived" else set[str]()
+                self.changed_assignments.update(before ^ after)
         self.activity_changed = True
         await self._tx.save_lane(lane)
         if lane.state == "archived" or (self.pickup and not lane.work_items):
@@ -675,12 +686,15 @@ class UnitOfWork:
 
     async def save_checklist(self, checklist: Checklist) -> None:
         self.activity_changed = True
+        self.assignment_lanes.add(checklist.lane)
         await self._tx.save_checklist(checklist)
 
     async def set_checklist_step_completion(
         self, lane: str, version: int, step: str, completion_ref: str
     ) -> bool:
         changed = await self._tx.set_checklist_step_completion(lane, version, step, completion_ref)
+        if changed:
+            self.assignment_lanes.add(lane)
         self.activity_changed |= changed
         return changed
 

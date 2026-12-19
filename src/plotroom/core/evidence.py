@@ -208,7 +208,8 @@ class CheckKey:
 
 
 class EvidenceStore(Protocol):
-    async def outstanding(self, after: str) -> tuple[str, ...]: ...
+    async def routes_for_lane(self, lane: str) -> tuple[str, ...]: ...
+    async def affected_gaps(self, after: str, keys: set[str]) -> tuple[str, ...]: ...
     async def current(self, work_item: str) -> Requirements | None: ...
     async def add(self, definition: Requirements) -> None: ...
     async def tracked(
@@ -395,10 +396,23 @@ class Evidence:
         return "needs_evidence"
 
     async def refresh_recipients(self) -> None:
-        """Lane activity can only redirect outstanding items. Skip historical proof."""
+        """Owner changes affect routes. Assignment changes affect only matching gaps."""
+        routes = set(self.uow.changed_routes)
+        for lane_id in self.uow.changed_owners:
+            routes.update(await self.store.routes_for_lane(lane_id))
+        for route in sorted(routes):
+            await self.reconcile(route=route)
+
+        refs_changed = set(self.uow.changed_assignments)
+        for lane_id in self.uow.assignment_lanes:
+            if lane := await self.uow.find_lane(lane_id):
+                refs_changed.update(lane.work_items)
+        if not refs_changed:
+            return
+        keys = {issue_key(self.policy.repository, ref) for ref in refs_changed}
         self._holders = None
         after = ""
-        while refs := await self.store.outstanding(after):
+        while refs := await self.store.affected_gaps(after, keys):
             for ref in refs:
                 if definition := await self.store.current(ref):
                     await self._refresh(definition)
@@ -441,6 +455,7 @@ class Evidence:
             recipient = await self._assignment(key.work_item)
             kind = GAP
             context.update(
+                assignment=issue_key(self.policy.repository, key.work_item),
                 reason=proof.receipt.reason,
                 reference=proof.receipt.reference,
                 sequence=proof.receipt.sequence,

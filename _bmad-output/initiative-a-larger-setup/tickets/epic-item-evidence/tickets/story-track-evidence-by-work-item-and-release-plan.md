@@ -90,6 +90,11 @@ Seven findings across two reviews. Four high and three medium. All patched, none
 | Adversarial | High | The restart test reproduced a lost failure with incomplete ordering. The failed receipt now survives. |
 | Adversarial | Medium | An archived owner suppressed escalation. A 66-item fixture now verifies both the assigned gap and the missing route through reassignment. |
 
+### Pull request review
+
+- Medium, patched. The outstanding-item query could scan board history. Replaced it with indexed lookups for active gaps, routes by lane and current requirements by route. A query plan test verifies the partial index.
+- Medium, patched. Lane updates refreshed unrelated checks. Collect affected owners, assignments, claim and checklist changes in the writer. A traced test observed two unrelated reads before the patch and none after it. The 72 focused tests passed.
+
 ## Design Notes
 
 Use a dedicated JSON block with an explicit work-item reference and increasing version. Use an operator-supplied list for release order and a configured source per environment. A check names a route, kind, environment and minimum release. A local check explicitly needs no release. A sequence per check orders corrections independently of delivery time.

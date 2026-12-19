@@ -357,11 +357,7 @@ class Ledger:
 
     async def _refresh_evidence(self, uow: UnitOfWork) -> None:
         if policy := self._catalog.evidence:
-            evidence = Evidence(uow, uow.evidence, policy)
-            for route in sorted(uow.changed_routes):
-                await evidence.reconcile(route=route)
-            if uow.activity_changed or uow.claims_changed:
-                await evidence.refresh_recipients()
+            await Evidence(uow, uow.evidence, policy).refresh_recipients()
 
     def _train_queue(self, uow: UnitOfWork) -> TrainQueue:
         if not self.train_limits or not self.github_repository:
@@ -950,6 +946,7 @@ class Ledger:
             if result.created and item is not None:
                 assert result.event.lane_id is not None
                 await record_item_activity(uow, result.event, result.event.lane_id, item)
+                uow.assignment_lanes.add(result.event.lane_id)
             return result
 
         return await self.run(role, record)
@@ -1121,6 +1118,8 @@ class Ledger:
                     await uow.pickups.save_monitor(
                         LaneMonitor(target["lane"], target["worker"], uow.now())
                     )
+                if command in ("lane_update", "claim") and "item" in target:
+                    uow.assignment_lanes.add(target["lane"])
                 if command == "lane_update" and "item" in target:
                     await record_item_activity(
                         uow, receipt_event.event, target["lane"], target["item"]

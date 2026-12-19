@@ -44,8 +44,18 @@ def upgrade() -> None:
         )
     """)
 
+    op.create_index("ix_evidence_route", "evidence_requirements", ["route", "work_item"])
+    op.create_index("ix_routes_lane", "routes", ["lane", "action_kind"])
+    op.execute("""
+        CREATE INDEX ix_evidence_gap_assignment
+        ON next_items(json_extract(context, '$.assignment'), json_extract(context, '$.work_item'))
+        WHERE kind = 'evidence_gap' AND state != 'closed'
+    """)
+
 
 def downgrade() -> None:
+    op.drop_index("ix_evidence_gap_assignment", table_name="next_items")
+    op.drop_index("ix_routes_lane", table_name="routes")
     op.drop_table("evidence_requests")
     op.drop_table("evidence_releases")
     op.drop_table("evidence_receipts")
