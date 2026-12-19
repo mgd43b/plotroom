@@ -465,9 +465,14 @@ async def test_auth_stays_under_the_rest_base(path: str) -> None:
 
 @pytest.mark.parametrize(
     "other",
-    ["https://other.example.com", "https://ghes.example.com", "https://user@ghes.example.com:8443"],
+    [
+        ORIGIN,
+        "https://other.example.com",
+        "https://ghes.example.com",
+        "https://user@ghes.example.com:8443",
+    ],
 )
-async def test_foreign_issue_link_cannot_supply_a_citation(other: str) -> None:
+async def test_deleted_comment_user_does_not_bypass_issue_origin_checks(other: str) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -485,8 +490,12 @@ async def test_foreign_issue_link_cannot_supply_a_citation(other: str) -> None:
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         api = GitHubReadClient(REST, REPO, enterprise=GitHubEnterprise(ORIGIN))
-        with pytest.raises(GitHubUnavailable):
-            await fetch_comments(api, client, "synthetic", "", frozenset({7}))
+        if other == ORIGIN:
+            (comment,), _ = await fetch_comments(api, client, "synthetic", "", frozenset({7}))
+            assert "author" not in comment.fields
+        else:
+            with pytest.raises(GitHubUnavailable):
+                await fetch_comments(api, client, "synthetic", "", frozenset({7}))
 
 
 async def test_status_failures_only_clear_on_matching_recovery() -> None:

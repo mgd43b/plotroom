@@ -183,9 +183,11 @@ def _check_thread_fields(connection: Row, cadence: bool) -> None:
         for comment in rows(comments["nodes"]):
             string(comment["id"])
             string(comment["authorAssociation"])
-            actor = obj(comment["author"])
-            string(actor["login"])
-            string(actor["__typename"])
+            # Deleted accounts yield null. An omitted author field is still incomplete.
+            if comment["author"] is not None:
+                actor = obj(comment["author"])
+                string(actor["login"])
+                string(actor["__typename"])
             if comment["replyTo"] is not None:
                 string(obj(comment["replyTo"])["id"])
 
@@ -330,7 +332,8 @@ class GitHubReadClient:
                     string(repository["nameWithOwner"])
                     string(pull["id"])
                     number(pull["number"])
-                    string(obj(pull["author"])["login"])
+                    if pull["author"] is not None:
+                        string(obj(pull["author"])["login"])
                 string(pull["headRefOid"])
                 _check_thread_fields(obj(pull["reviewThreads"]), cadence)
         except KeyError, GitHubShapeError:
@@ -665,6 +668,8 @@ class GitHubReadClient:
                 raise GitHubReplyError("GitHub review thread query failed")
             repository = obj(obj(document["data"])["repository"])
             current = obj(repository["pullRequest"])
+            if cadence is not None and current["author"] is None:
+                raise GitHubReplyError("Cannot verify the cadence pull request author")
             if cadence is not None and (
                 string(repository["nameWithOwner"]).lower() != self.repository.lower()
                 or number(current["number"]) != pull

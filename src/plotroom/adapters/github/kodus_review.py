@@ -175,6 +175,8 @@ async def _review_form_binds_pull(
         ):
             return False
         identifiers.add(review_id)
+        if review["user"] is None:
+            continue  # A deleted account cannot corroborate the App's check.
         user = obj(review["user"])
         if _nonempty(user["login"]).lower() != bot_login:
             continue
@@ -264,17 +266,21 @@ def _answered(thread: Row, pr_author: str) -> bool:
     if len(identifiers) != count or len(roots) != 1:
         return False
     root = roots[0]
+    if root["author"] is None:
+        return False  # Cannot establish that the reply came from a different person.
     reviewer = _nonempty(obj(root["author"])["login"]).lower()
     answered = False
     for comment in comments:
+        if comment is not root and obj(comment["replyTo"])["id"] != root["id"]:
+            return False
+        if comment["author"] is None:
+            continue
         actor = obj(comment["author"])
         login = _nonempty(actor["login"]).lower()
         kind = _nonempty(actor["__typename"])
         association = _nonempty(comment["authorAssociation"])
         if comment is root:
             continue
-        if obj(comment["replyTo"])["id"] != root["id"]:
-            return False
         if (
             kind == "User"
             and login != reviewer
@@ -328,6 +334,8 @@ async def fetch_kodus_review(
             raise GitHubUnavailable(
                 "The current cadence skip started before opening review completed"
             )
+        if detail["user"] is None:
+            raise GitHubUnavailable("Cannot verify the cadence pull request author")
         author = _nonempty(obj(detail["user"])["login"]).lower()
         thread_pull = ReviewThreadPull(_nonempty(detail["node_id"]), author)
         answered_threads: list[str] = []
