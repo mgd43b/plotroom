@@ -810,3 +810,40 @@ async def test_archive_and_config_changes_do_not_bypass_job_binding(tmp_path: Pa
     finally:
         await project.stop()
         await store.close()
+
+
+async def test_worker_attested_loss_requires_known_instance_and_retires_poll(
+    ledger: Ledger,
+) -> None:
+    host = DetachedHost(ledger.clock)
+    identity = await launch(ledger, host)
+    lost = Observation(identity, ledger.clock.now(), "lost", INSTANCE)
+    with pytest.raises(LedgerError, match="known instance"):
+        await send(ledger, lost)
+    await send(ledger, host.check(identity))
+    async with ledger.transaction(ORCH) as jobs:
+        assert await jobs.cancel("build", REQUEST, identity.job_id, "stop") == "pending"
+    ledger.clock.advance(1)
+    del host.live[identity.job_id]
+    lost = replace(lost, at=ledger.clock.now())
+    for instance in (None, "replacement"):
+        with pytest.raises(LedgerError, match="known instance"):
+            await send(ledger, replace(lost, instance=instance))
+    await send(ledger, lost)
+    await send(ledger, host.check(identity))
+    async with ledger.transaction(WORKER) as jobs:
+        assert not await jobs.inbox("build")
+        assert not await jobs.store.outstanding("demo", "build")
+    async with ledger.transaction(ORCH) as jobs:
+        job = await jobs.status("build", REQUEST)
+        assert job.observation == "lost"
+        assert job.retry_at is None
+        assert job.result is None
+        assert await jobs.cancel("build", REQUEST, identity.job_id, "stop") == "refused"
+    # A matching receipt delayed in transit still wins over the loss observation.
+    await send(ledger, replace(lost, state="complete", result=RESULT))
+    async with ledger.transaction("system") as jobs:
+        assert await jobs.poll() == 1
+    await send(ledger, lost)
+    async with ledger.transaction(ORCH) as jobs:
+        assert (await jobs.status("build", REQUEST)).result == RESULT

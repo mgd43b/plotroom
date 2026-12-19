@@ -31,7 +31,7 @@ _ALLOWED = """
 
 # A completed job may still have an outstanding cancellation outcome to reconcile.
 _OUTSTANDING = """
-    AND ((receipt IS NULL AND observation NOT IN ('not_started', 'canceled'))
+    AND ((receipt IS NULL AND observation NOT IN ('not_started', 'canceled', 'lost'))
          OR EXISTS (SELECT 1 FROM remote_cancels c WHERE c.project=j.project
                     AND c.request=j.request AND c.state='dispatched'))
 """

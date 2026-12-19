@@ -21,7 +21,16 @@ _FRESH = timedelta(seconds=30)
 _ALIAS = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _KEY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 _STATES = frozenset(
-    {"running", "unknown", "unreachable", "missing", "incomplete", "complete", "not_started"}
+    {
+        "running",
+        "unknown",
+        "unreachable",
+        "missing",
+        "incomplete",
+        "complete",
+        "not_started",
+        "lost",
+    }
 )
 
 
@@ -303,6 +312,8 @@ class RemoteJobs:
                 raise LedgerError("invalid", "a process ID is not an instance")
         if report.state in {"running", "complete"} and not report.instance:
             raise LedgerError("invalid", "expected a process instance")
+        if report.state == "lost" and (not job.instance or report.instance != job.instance):
+            raise LedgerError("conflict", "loss requires the known instance")
         if job.observation == "not_started" and report.state != "not_started":
             raise LedgerError("conflict", "the worker retired this start")
         if report.state == "not_started":
@@ -315,7 +326,7 @@ class RemoteJobs:
             )
             return
         mismatch = job.instance is not None and report.instance not in (None, job.instance)
-        if job.observation == "canceled" and (report.result is None or mismatch):
+        if job.observation in {"canceled", "lost"} and (report.result is None or mismatch):
             return
         if job.receipt is not None:
             if report.result is not None and (mismatch or job.receipt != report.result):
@@ -342,6 +353,7 @@ class RemoteJobs:
             if job.instance is None and report.state == "running":
                 await self.store.save(replace(job, instance=report.instance))
             return
+        retry_at = None if report.state == "lost" else job.retry_at
         await self.store.save(
             replace(
                 job,
@@ -350,7 +362,7 @@ class RemoteJobs:
                 observed_at=report.at,
                 observation=report.state,
                 receipt=report.result,
-                retry_at=self.uow.now() if report.result else job.retry_at,
+                retry_at=self.uow.now() if report.result else retry_at,
             )
         )
 
@@ -451,7 +463,7 @@ class RemoteJobs:
         if cancel.state != "dispatched":
             raise LedgerError("conflict", "no matching dispatch")
         await self.store.save_cancel(replace(cancel, state=outcome))
-        if job.receipt is None:
+        if job.receipt is None and job.observation != "lost":
             await self.store.save(
                 replace(
                     job,

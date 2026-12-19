@@ -129,6 +129,11 @@ deferred or dismissed.
 | Stale request replay | Medium. A stored response previously returned paths after the root changed. Replay now checks the current binding and lane first. |
 | Foreign dispatch check | Medium. A foreign job could invalidate the local check. The writer now rejects identity mismatches before changing the local observation or cancellation. |
 
+Follow-up review found one high-risk case. A known process that died without producing a
+result could prevent archival indefinitely. A worker can now attest `lost` for its exact
+known instance. The regression checks that the job leaves the polling and archival queues,
+pending cancellation is refused, and a delayed matching result remains collectible.
+
 ## Design Notes
 
 Use a worker pull protocol. Only a one-time dispatch response can authorize action.

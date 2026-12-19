@@ -513,6 +513,9 @@ and supplies no work-item evidence.
    `running` and `complete`. A PID alone is insufficient. Report `unknown`, `unreachable`,
    `missing` or `incomplete` when appropriate. Verify the result belongs to this job
    before sending `complete` with integer `exit_status` and UTF-8 `body` up to 64 KiB.
+   If the worker positively verifies that the previously identified process died without
+   producing a result, it can report `lost` with that exact instance. This stops polling
+   without inventing an exit status. A missing file or unreachable host is insufficient.
 4. The orchestrator reads `remote_job_status(lane, request)` for the last observation,
    retry time and collected result. Each project tick polls up to 64 due ledger records.
    Delays double from one second to one minute. A complete report is due on the next tick.
