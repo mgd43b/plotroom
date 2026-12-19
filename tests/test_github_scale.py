@@ -772,6 +772,33 @@ async def test_unscoped_summary_failure_needs_whole_batch_to_recover(
         assert caps.report()["failures"] == {}
 
 
+@pytest.mark.parametrize("mode", ["oversize", "invalid_json", "other_repository"])
+async def test_unusable_reply_is_not_a_missing_field(
+    tmp_path: Path, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig(tmp_path, Host(2)) as poll:
+        await poll.cycle()
+        scale = poll.details.scale
+        caps = poll.details.api.capabilities
+        assert scale
+        assert caps
+        if mode == "oversize":
+            monkeypatch.setattr("plotroom.adapters.github.read.MAX_RESPONSE", 1)
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            if mode == "invalid_json":
+                return httpx.Response(200, content=b"{")
+            data = poll.host.handle(request).json()
+            if mode == "other_repository":
+                data["data"]["repository"]["nameWithOwner"] = "fixture/other"
+            return httpx.Response(200, json=data)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await scale.prepare(client, "fixture", None, None)
+        assert not scale.before
+        assert caps.report()["failures"] == {}
+
+
 async def test_scale_diagnostics_follow_open_pulls(tmp_path: Path) -> None:
     class Threads(Host):
         def summary(self, pull: Pull) -> Row:

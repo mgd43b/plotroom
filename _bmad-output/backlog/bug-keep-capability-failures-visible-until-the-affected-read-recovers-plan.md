@@ -47,6 +47,8 @@ The original implementation failed five cases. Scope each filtered alias and mis
 
 - Combined adversarial review. Preserve the field diagnosis alongside transport failures. Handle incomplete connections, thread fields, malformed review times, malformed envelopes and standalone HTTP responses. Exercise pathless errors with complete data, individual review fields, subset recovery and PR closure. Closed PRs leave the active failure set.
 
+- Medium, patched after PR review. The new cases for oversized responses, invalid JSON and repository mismatch all reported a field failure. Narrow the batch diagnosis to malformed GraphQL structure and unscoped field errors. All three unusable replies still supply no evidence.
+
 ## Verification
 
 - `uv run --frozen python -m pytest -q tests/test_github_ghes.py tests/test_github_scale.py`

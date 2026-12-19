@@ -47,6 +47,10 @@ class GitHubReplyError(GitHubUnavailable):
     """
 
 
+class SummaryFieldError(GitHubReplyError):
+    """The scale response has no usable repository or field error scope."""
+
+
 class GitHubPagesShifted(GitHubReplyError):
     """A page read earlier changed before the listing finished: items moved between pages."""
 
@@ -319,7 +323,9 @@ class GitHubReadClient:
                 if self.capabilities and query is not None:
                     self._graphql_capabilities(operation, result, response, scope)
                 return result, response
-            except ValueError:
+            except ValueError as exc:
+                if operation == SCALE_PULLS and isinstance(exc, GitHubShapeError):
+                    raise SummaryFieldError("GitHub pull summaries unavailable") from None
                 raise GitHubReplyError("GitHub returned invalid JSON") from None
 
     def _graphql_capabilities(
@@ -704,7 +710,7 @@ class GitHubReadClient:
             repository = obj(obj(document["data"])["repository"])
             actual = string(repository["nameWithOwner"])
         except KeyError, GitHubShapeError:
-            raise GitHubReplyError("GitHub pull summaries unavailable") from None
+            raise SummaryFieldError("GitHub pull summaries unavailable") from None
         if actual.lower() != self.repository.lower():
             raise GitHubReplyError("GitHub returned a different repository")
         return {key: value for key, value in repository.items() if key not in failed}

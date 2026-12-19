@@ -13,9 +13,9 @@ from plotroom.adapters.github import GitHubRateLimited, GitHubUnavailable
 from plotroom.adapters.github.budget import ScaleDeferred
 from plotroom.adapters.github.read import (
     GitHubReadClient,
-    GitHubReplyError,
     GitHubShapeError,
     Row,
+    SummaryFieldError,
     number,
     obj,
     rows,
@@ -225,7 +225,7 @@ class ScalePoll:
                 self.resume = batch[0].number
                 self.interrupted = exc
                 break
-            except GitHubReplyError, GitHubShapeError:
+            except SummaryFieldError, GitHubShapeError:
                 # A malformed envelope or unscoped error invalidates every alias.
                 if capabilities:
                     capabilities.failed_summaries.update(p.number for p in batch)
