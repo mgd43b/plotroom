@@ -1536,3 +1536,35 @@ async def test_evidence_upgrade_preserves_checklist_without_inferring_proof(tmp_
                         assert not db.execute(f"SELECT * FROM evidence_{table}").fetchall()
     finally:
         await store.close()
+
+
+async def test_remote_jobs_upgrade_preserves_unmanaged_run(tmp_path: Path) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-jobs", "0037"))
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        report = {"run_id": "example", "state": "running", "finished": False}
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute(
+                "INSERT INTO events VALUES (1, 'example', 'run', 'run.status', 'report', "
+                "'lane', ?, '', '2026-12-19T12:00:00.000000Z')",
+                (json.dumps(report),),
+            )
+        await store.migrate()
+        [backup] = (tmp_path / "migration-backups").glob("demo.db.pre-migration-*.bak")
+        for path in (backup, store.path):
+            with closing(sqlite3.connect(path)) as db:
+                (fields,) = db.execute(
+                    "SELECT fields FROM events WHERE kind='run.status'"
+                ).fetchone()
+                assert json.loads(fields) == report
+                (revision,) = db.execute("SELECT version_num FROM alembic_version").fetchone()
+                assert revision == ("0037" if path == backup else head_revision())
+                tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+                if path == backup:
+                    assert tables.isdisjoint({"remote_jobs", "remote_cancels"})
+                else:
+                    assert not db.execute("SELECT * FROM remote_jobs").fetchall()
+                    assert not db.execute("SELECT * FROM remote_cancels").fetchall()
+    finally:
+        await store.close()

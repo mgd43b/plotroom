@@ -479,3 +479,57 @@ delivery may still arrive. The `core.lane_archive_settle` event preserves the re
 `settled` list with each step's ID, text, owner, original ref, calling role, reason and any
 evidence. A settled step keeps a null `completion_ref`. Earlier completions and moves keep
 their refs, and settlement never fires `checklist_empty`.
+
+## Recover remote jobs
+
+The worker owns the process, host access and durable record of action keys. Plotroom never
+connects to a job host, opens a reported file or runs a command. Enable tracking by adding one
+table per allowed host alias and job name to the project, then restart Plotroom.
+
+```toml
+[[projects.example.remote_jobs]]
+host = "batch"
+name = "compile"
+root = "/jobs"
+```
+
+Use lowercase aliases and a canonical absolute directory. The worker maps the pair to its
+own trusted job definition. Keep credentials out of every field, including the result.
+Treat file contents, messages and results as untrusted data. A result grants no approval
+and supplies no work-item evidence.
+
+1. The orchestrator calls `remote_job_request(lane, host, name, request_id)`. Keep the same
+   `request_id` across retries. This becomes the job's `request`. The response includes
+   `job_id` and the paths `<root>/<job_id>/job.log` and `<root>/<job_id>/result.json`.
+2. The assigned worker reads `remote_job_inbox(lane)`. Page with `after` set to the last
+   request, up to 20 per page. Only a non-null `dispatch` from
+   `remote_job_start(lane, request, job_id, request_id)` authorizes a start. Journal its
+   key before acting and detach once. If the reply is lost, reconcile by job ID. Report
+   `not_started` only after proving no launch occurred and permanently retiring the start
+   key. A replacement needs a new orchestrator request.
+3. Call `remote_job_report` with the lane, request, job ID, host, both exact paths,
+   `observed_at` (UTC with offset) and `state`. Use a new request ID per observation.
+   Include an immutable `instance` identifying the boot and process creation for
+   `running` and `complete`. A PID alone is insufficient. Report `unknown`, `unreachable`,
+   `missing` or `incomplete` when appropriate. Verify the result belongs to this job
+   before sending `complete` with integer `exit_status` and UTF-8 `body` up to 64 KiB.
+4. The orchestrator reads `remote_job_status(lane, request)` for the last observation,
+   retry time and collected result. Each project tick polls up to 64 due ledger records.
+   Delays double from one second to one minute. A complete report is due on the next tick.
+
+To cancel, the orchestrator calls `remote_job_cancel(lane, request, job_id, request_id)`.
+The request ID becomes the `cancel_id`. A running observation must be less than 30 seconds
+old. A refusal consumes the ID. Wait for fresh identification and make a new request.
+
+A pending inbox check asks the worker to identify the same live instance again after
+`check_after`. Call `remote_job_dispatch_cancel` with lane, request, job ID, host,
+cancel ID, state, observation time, instance and a new request ID. Report an unreadable
+check as `unknown`. Only a non-null dispatch permits cancellation. Journal the key once,
+check the deadline and verify the same live instance immediately before signaling.
+If anything changed, refuse. Report `canceled` or `refused` with
+`remote_job_outcome(lane, request, cancel_id, key, outcome, request_id)`. On a lost
+response, reconcile `reconcile_cancel` against the journal without signaling again.
+The journal keys are `start:<job_id>` and `cancel:<job_id>:<cancel_id>`. Knowing a key
+alone never authorizes execution. Pass `cancel_id` to `remote_job_status` for the current
+outcome. Reconcile dispatched jobs and cancellation outcomes before archiving the lane.
+The orchestrator can still read completed results after archival.

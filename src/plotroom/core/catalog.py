@@ -115,6 +115,15 @@ from plotroom.core.pickup import (
     prepare_urgent,
 )
 from plotroom.core.pickup_stops import WORKER_STOPPED, worker_status
+from plotroom.core.remote_jobs import (
+    JobTarget,
+    cancel_job,
+    check_cancel,
+    report_job,
+    report_outcome,
+    request_job,
+    start_job,
+)
 from plotroom.core.reports import DEPLOY_ARGS, DEPLOY_FIELDS, DEPLOY_STATUS, deploy_report
 from plotroom.core.roles import WriterRule, WriterRules
 from plotroom.core.routing import ACTION_KIND, MISSING_ROUTE, route, route_request
@@ -147,6 +156,7 @@ class Catalog:
     workers: frozenset[str] = frozenset()
     shared_workers: frozenset[str] = frozenset()  # one token, many sessions: scoped by branch
     read_roles: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
+    remote_jobs: frozenset[JobTarget] = frozenset()
     pickup: PickupSettings | None = None
     evidence: EvidencePolicy | None = None
     delivery_routes: Mapping[str, DeliveryRoute] = field(default_factory=lambda: {})
@@ -574,6 +584,71 @@ def build_catalog(
         Command("outbox_done", (FieldSpec("act_id", "str"),), complete_outbox), rules=drain
     )
     return catalog
+
+
+def register_remote_jobs(catalog: Catalog, targets: frozenset[JobTarget]) -> Catalog:
+    if not targets:
+        return catalog
+    orchestrator = (WriterRule("orchestrator"),)
+    worker = (
+        WriterRule("worker", partial(owns_worker_lane, shared_workers=catalog.shared_workers)),
+    )
+    base = (FieldSpec("lane", "str"), FieldSpec("request", "str"))
+    job = (*base, FieldSpec("job_id", "str"))
+    host = FieldSpec("host", "str")
+    check = (
+        *job,
+        host,
+        FieldSpec("state", "str"),
+        FieldSpec("observed_at", "str"),
+        FieldSpec("instance", "str", required=False),
+    )
+    cancel = FieldSpec("cancel_id", "str")
+    catalog.commands.register(
+        Command(
+            "remote_job_request",
+            (*base, host, FieldSpec("name", "str")),
+            request_job,
+            lane_scoped=True,
+        ),
+        rules=orchestrator,
+    )
+    catalog.commands.register(
+        Command("remote_job_cancel", (*job, cancel), cancel_job, lane_scoped=True),
+        rules=orchestrator,
+    )
+    catalog.commands.register(
+        Command("remote_job_start", job, start_job, lane_scoped=True), rules=worker
+    )
+    catalog.commands.register(
+        Command(
+            "remote_job_report",
+            (
+                *check,
+                FieldSpec("log_path", "str"),
+                FieldSpec("result_path", "str"),
+                FieldSpec("exit_status", "int", required=False),
+                FieldSpec("body", "str", required=False),
+            ),
+            report_job,
+            lane_scoped=True,
+        ),
+        rules=worker,
+    )
+    catalog.commands.register(
+        Command("remote_job_dispatch_cancel", (*check, cancel), check_cancel, lane_scoped=True),
+        rules=worker,
+    )
+    catalog.commands.register(
+        Command(
+            "remote_job_outcome",
+            (*base, cancel, FieldSpec("key", "str"), FieldSpec("outcome", "str")),
+            report_outcome,
+            lane_scoped=True,
+        ),
+        rules=worker,
+    )
+    return replace(catalog, remote_jobs=targets)
 
 
 def register_evidence(catalog: Catalog, evidence: EvidencePolicy) -> Catalog:
