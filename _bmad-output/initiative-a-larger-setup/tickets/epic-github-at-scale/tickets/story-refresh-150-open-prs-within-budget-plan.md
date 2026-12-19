@@ -88,6 +88,13 @@ Quick and adversarial inspection produced 12 patch findings (four high and eight
 | Adversarial | Medium | A single alias error discarded healthy neighbors. Separate scoped errors from whole-query failures. |
 | Adversarial | High | Aggregate outcomes lose the run and status publisher. Match both provider identities before reuse. |
 
+The first PR review identified two more cases, both patched.
+
+| Verdict | Route | Evidence and correction |
+|---|---|---|
+| Medium | Patch | A PR can report an older base while a current comparison covers the tip. Track both SHAs and require the comparison to match main. |
+| Medium | Patch | GraphQL can lack a numeric publisher. Accept only a uniquely matching status node with an identified REST creator and matching state. |
+
 ## Verification
 
 Use fixtures and temporary directories only. Never access user Plotroom configuration or any running daemon. The implementation handoff ends with local checks, leaving staging, review, commits and all remote operations to the build lane. Use rtk proxy for shell commands.
@@ -103,3 +110,5 @@ Python 3.14 passed 3,663 tests in the full local run. After the stale-validator 
 | Unchanged | 26 | 8 | 30 | 3 | 0 |
 
 All three cycles completed 150 PRs. Both the automatic and pinned verdicts passed for PR 150. The live comparison remains a post-release check.
+
+The two PR review cases failed before the corrections. Afterward 361 focused tests passed, including the scale tests, status reader, controller, gate, rate floor and review policy. Pyright, Ruff, formatting and dependency checks passed.

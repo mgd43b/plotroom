@@ -404,7 +404,9 @@ confirms only the requested [pull list page](https://docs.github.com/en/rest/pul
 Separate GraphQL batches check heads, bases,
 checks, commit statuses, reviews, threads and labels even when no list row changed. A webhook
 is optional. Each PR needs complete, current evidence to pass, and a pinned gate still reads
-GitHub live.
+GitHub live. The PR's reported base can lag the default branch. The comparison must still
+cover the current tip. When GraphQL omits a status publisher, the exact status node must
+match a REST status with a known publisher.
 
 The tradeoff is a larger first poll and regular GraphQL use. The server must support the
 summary fields. An incomplete batch or a changed revision defers the affected PRs for another

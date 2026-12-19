@@ -689,7 +689,10 @@ class GitHubDetailPoller:
             or current["state"] != "open"
             or (
                 self.scale is not None
-                and (obj(current["base"])["sha"] != head or obj(current["base"])["ref"] != branch)
+                and (
+                    obj(current["base"])["ref"] != branch
+                    or not self.scale.matches_base(pull.number, string(obj(current["base"])["sha"]))
+                )
             )
             or identity["sha"] != pull.head_sha
             or identity["ref"] != pull.branch

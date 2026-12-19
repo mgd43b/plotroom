@@ -27,7 +27,7 @@ from plotroom.core.github_projection import (
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_flakes import JUNIT_OPEN_STATES
 from plotroom.core.merge_gate import GateSnapshot
-from plotroom.core.merge_overlap import PULL_COMPARISON
+from plotroom.core.merge_overlap import PULL_COMPARISON, pinned_overlap
 from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.clock import Clock
 
@@ -62,7 +62,7 @@ class Summary:
     events: list[tuple[str, str, str, str | None, str | None]]
     threads: dict[str, bool]
     labels: set[str]
-    statuses: dict[tuple[str, int], str]
+    statuses: dict[str, tuple[str, int | None, str]]
     body: str
     checks: dict[str, Row]
 
@@ -106,12 +106,18 @@ def _summary(pull: PullRequest, row: Row) -> Summary:
             checks[node] = {**run, "app": app, "matches": suite.get("matchingPullRequests")}
     status = commit["status"]
     contexts = [] if status is None else rows(obj(status)["contexts"])
-    statuses: dict[tuple[str, int], str] = {}
+    statuses: dict[str, tuple[str, int | None, str]] = {}
     for entry in contexts:
-        key = string(entry["context"]).casefold(), number(obj(entry["creator"])["databaseId"])
-        if key in statuses or not string(entry["id"]).strip():
+        node = string(entry["id"])
+        if not node.strip() or node in statuses:
             raise ValueError("ambiguous latest commit status")
-        statuses[key] = string(entry["state"]).lower()
+        creator = entry["creator"]
+        identifier = None if creator is None else obj(creator).get("databaseId")
+        statuses[node] = (
+            string(entry["context"]).casefold(),
+            number(identifier) if identifier is not None else None,
+            string(entry["state"]).lower(),
+        )
     threads: dict[str, bool] = {}
     for thread in _nodes(row["reviewThreads"]):
         if type(thread["isResolved"]) is not bool:
@@ -145,6 +151,8 @@ class Validator:
     generations: dict[str, int]
     reusable: bool
     eligible: bool
+    main_tip: str
+    base_sha: str
 
 
 class ScalePoll:
@@ -180,6 +188,10 @@ class ScalePoll:
             if name != FILES
             for resource in (resources[name],)
         )
+
+    def matches_base(self, number: int, sha: str) -> bool:
+        validated = self.valid.get(number)
+        return validated is not None and validated.base_sha == sha
 
     def progress(self) -> None:
         if self.api.budget:
@@ -295,7 +307,7 @@ class ScalePoll:
                     and main
                     and main.complete
                     and (summary.base_ref == main.attributes["branch"]) == prior.eligible
-                    and (not prior.eligible or summary.base_sha == main.attributes["head_sha"])
+                    and (not prior.eligible or prior.main_tip == main.attributes["head_sha"])
                 ):
                     needed.append(p)
                     continue
@@ -371,8 +383,6 @@ class ScalePoll:
                 if not summary or summary != self.before.get(p.number):
                     continue
                 eligible = summary.base_ref == main.attributes["branch"]
-                if eligible and summary.base_sha != main.attributes["head_sha"]:
-                    continue
                 if await uow.pull_request(p.repository, p.number) != p:
                     continue
                 cursor = await uow.fetch_cursor(
@@ -383,6 +393,25 @@ class ScalePoll:
                 resources = await self._resources(uow, p, gate_only=gate_only, eligible=eligible)
                 if not resources or not _agrees(resources, summary):
                     continue
+                # The PR base can lag the branch. Its files and the summary must agree,
+                # while the comparison must cover the independently observed live tip.
+                tip = main.attributes["head_sha"]
+                if (
+                    eligible
+                    and self.ledger.merge_gate_policy.ci_workflow
+                    and (
+                        pinned_overlap(resources[PULL_COMPARISON], p, summary.base_ref, tip) is None
+                    )
+                ):
+                    continue
+                if gate_only and summary.base_sha != tip:
+                    files = await uow.github_resource(p.repository, FILES, str(p.number))
+                    if (
+                        not files
+                        or not files.complete
+                        or files.attributes.get("base_sha") != summary.base_sha
+                    ):
+                        continue
                 checks = resources[CHECKS]
                 reusable = not (
                     gate_only
@@ -404,6 +433,8 @@ class ScalePoll:
                     {k: r.generation for k, r in resources.items()},
                     reusable,
                     eligible,
+                    tip,
+                    summary.base_sha,
                 )
 
         await self.ledger.run("system", validate)
@@ -499,12 +530,30 @@ def _agrees(resources: dict[str, GitHubResource], summary: Summary) -> bool:
     if (text := resources.get(PULL_TEXT)) and text.attributes["body"] != summary.body:
         return False
     if statuses := resources.get(COMMIT_STATUSES):
-        latest: dict[tuple[str, int], str] = {}
+        latest: dict[tuple[str, int], tuple[str, str | None]] = {}
         for row in statuses.records:
             latest.setdefault(
-                (row.fields["context"].casefold(), row.fields["creator_id"]), row.fields["state"]
+                (row.fields["context"].casefold(), row.fields["creator_id"]),
+                (row.fields["state"], row.details.get("node_id")),
             )
-        if latest != summary.statuses:
+        # A missing GraphQL actor never substitutes for a publisher. Match the exact
+        # REST status node, whose creator was independently required by the reader.
+        for node, (context, publisher, state) in summary.statuses.items():
+            if publisher is None:
+                matches = [
+                    key
+                    for key, (_, identity) in latest.items()
+                    if key[0] == context and identity == node
+                ]
+                if len(matches) != 1:
+                    return False
+                key = matches[0]
+            else:
+                key = context, publisher
+            current = latest.pop(key, None)
+            if not current or current[0] != state:
+                return False
+        if latest:
             return False
         if statuses.attributes.get("checks_generation") != resources[CHECKS].generation:
             return False

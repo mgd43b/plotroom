@@ -123,7 +123,9 @@ class Host:
                                         "id": str(r["id"]),
                                         "context": r["context"],
                                         "state": r["state"].upper(),
-                                        "creator": {"databaseId": r["creator"]["id"]},
+                                        "creator": {"databaseId": r["creator"]["id"]}
+                                        if r["creator"]
+                                        else None,
                                     }
                                     for r in statuses
                                 ]
@@ -831,3 +833,62 @@ async def test_kodus_reuses_corroborated_review(tmp_path: Path) -> None:
         await poll.cycle()
         assert host.individual == {1}
         assert await poll.event(1) == "REFUSE"
+
+
+async def test_current_comparison_with_a_lagging_pr_base(tmp_path: Path) -> None:
+    host = Host(2)
+    async with rig(tmp_path, host) as poll:
+        await poll.cycle()
+        # The PR still reports its previous base. The default branch and CI moved.
+        new_tip = "d" * 40
+        host.repo.main_head = new_tip
+        host.repo.runs = [Run(21, "success", new_tip, NOW)]
+        await poll.cycle()
+        assert host.individual == {1, 2}
+        assert await poll.event(1) == "MERGE"
+        assert await poll.verdict(1, pinned=True) == "MERGE"
+        await poll.cycle()
+        assert not host.individual
+        assert await poll.event(1) == "MERGE"
+        # New main evidence must still surface conflicts and permit branch updates.
+        host.repo.main_head = "e" * 40
+        host.repo.runs = [Run(22, "success", host.repo.main_head, NOW)]
+        host.repo.main_paths = ("feature.py",)
+        await poll.cycle()
+        assert await poll.event(1) == "REFUSE"
+
+
+@pytest.mark.parametrize("creator", [None, {}, {"databaseId": None}])
+async def test_status_without_graphql_creator_requires_rest_corroboration(
+    tmp_path: Path, creator: Row | None
+) -> None:
+    class MissingPublisher(Host):
+        def summary(self, pull: Pull) -> Row:
+            row = super().summary(pull)
+            status = row["commits"]["nodes"][0]["commit"]["status"]["contexts"][0]
+            status["creator"] = creator
+            if pull.number == 2:
+                status["state"] = "FAILURE"
+            return row
+
+    host = MissingPublisher(4)
+    for pull in host.repo.pulls.values():
+        host.repo.statuses[pull.head] = [
+            {
+                "context": "legacy",
+                "state": "success",
+                "creator": {"id": 4} if pull.number != 3 else None,
+                "id": 43,
+                "node_id": "43" if pull.number != 4 else "44",
+                "url": f"{REST}/repos/{REPO}/statuses/{pull.head}",
+            }
+        ]
+    async with rig(tmp_path, host) as poll:
+        await poll.cycle()
+        assert await poll.event(1) == "MERGE"
+        assert await poll.verdict(1, pinned=True) == "MERGE"
+        assert await poll.event(2) == "REFUSE"
+        assert await poll.event(3) == "REFUSE"
+        assert await poll.event(4) == "REFUSE"
+        await poll.cycle()
+        assert 1 not in host.individual
