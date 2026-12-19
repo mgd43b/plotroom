@@ -10,7 +10,8 @@ hitl: false
 risk: medium
 tracker_id: "543"
 remote: "https://github.com/mgd43b/plotroom/issues/543"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Preserve the integrated reconnect scenario in CI
