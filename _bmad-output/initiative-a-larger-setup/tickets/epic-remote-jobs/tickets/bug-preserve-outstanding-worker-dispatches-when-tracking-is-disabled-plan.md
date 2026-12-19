@@ -3,14 +3,14 @@ title: "Keep dispatched work recoverable through opt-out"
 type: bugfix
 ticket: 108
 created: '2026-12-19'
-status: in-review
+status: built
 baseline_revision: '17c073f8c0c9045096f325c13e447a956b4f2b1b'
 route: full
 route_source: auto
 risk: high
 review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: []
 ---
@@ -46,17 +46,21 @@ Workers alone execute and check actions. Keep process identity, target matching,
 
 ## Tasks & Acceptance
 
-- [ ] Add `tests/test_remote_job_archive.py` with separate temporary ledgers for each action and archive path, including disabled controls. Show the original failure before changing the guard.
-- [ ] Change the project plumbing and the guard in `core/ledger.py` and `core/unit_of_work.py`. Keep the archive check in the same transaction as settlement.
-- [ ] Document recovery after configuration removal in `docs/tools.md`.
+- [x] Add `tests/test_remote_job_archive.py` with separate temporary ledgers for each action and archive path, including disabled controls. Show the original failure before changing the guard.
+- [x] Change the project plumbing and the guard in `core/ledger.py` and `core/unit_of_work.py`. Keep the archive check in the same transaction as settlement.
+- [x] Document recovery after configuration removal in `docs/tools.md`.
 
 Given a start or cancel handed to a worker, when the ledger reopens with tracking off, then either eligible archive refuses, leaves the lane and steps intact and issues no work. Given a changed root, when the worker responds, then the original obligation remains. Given the restored target, when the matching worker reports twice across restart, then the original binding and keys survive, any result is collected once and archive succeeds. Given a never-enabled ledger, when either archive runs, then it succeeds with no job polling.
 
 ## Implementation Notes
 
+The writer retains the project for archive checks even without job targets. All four action and archive combinations reproduced premature archive before the guard changed. Both never-enabled controls passed. All 67 worker and settlement cases then passed, including the canceled job with a racing result. Ruff and Pyright passed.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Quick review found no issues. No findings were deferred.
 
 ## Verification
 

@@ -10,7 +10,8 @@ hitl: false
 risk: high
 tracker_id: "537"
 remote: "https://github.com/mgd43b/plotroom/issues/537"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Preserve outstanding worker dispatches when tracking is disabled
