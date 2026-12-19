@@ -10,7 +10,8 @@ hitl: false
 risk: high
 tracker_id: "540"
 remote: "https://github.com/mgd43b/plotroom/issues/540"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Check the destination of a delayed train hold

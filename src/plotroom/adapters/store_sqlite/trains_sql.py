@@ -1,17 +1,44 @@
 """Train reads and transitions on the project writer's current connection."""
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from plotroom.core.actions import Action
+from plotroom.core.outbox import OutboxMessage
+from plotroom.core.train_holds import HOLD_PREFIX
 from plotroom.core.trains import Train, TrainLimits, TrainMember, TrainPins, TrainResult
 
 
 class SqliteTrains:
     def __init__(self, live: Callable[[], AsyncConnection]) -> None:
         self._live = live
+
+    async def staged_holds(self, now: str) -> tuple[OutboxMessage, ...]:
+        rows = await self._live().execute(
+            text("""
+                SELECT action_key, worker, session_id, message, seq FROM claude_outbox
+                WHERE done=0 AND action_key GLOB :pattern
+                  AND (expires_at IS NULL OR expires_at<=:now) ORDER BY seq
+            """),
+            {"pattern": f"{HOLD_PREFIX}*", "now": now},
+        )
+        return tuple(
+            OutboxMessage(row.action_key, row.worker, row.session_id, row.message, row.seq)
+            for row in rows
+        )
+
+    async def hold_action(self, key: str) -> Action | None:
+        rows = await self._live().execute(
+            text("SELECT * FROM actions WHERE action_key=:key"), {"key": key}
+        )
+        row = rows.first()
+        if row is None:
+            return None
+        return Action(key, row.kind, row.cause_id, json.loads(row.payload), row.attempts, row.state)
 
     async def _read(self, repo: str, sha: str | None) -> tuple[Train, ...]:
         rows = await self._live().execute(

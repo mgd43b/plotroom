@@ -92,6 +92,7 @@ if TYPE_CHECKING:
     from plotroom.core.log_retention import KeptLog
     from plotroom.core.outbox import OutboxLease, OutboxMessage
     from plotroom.core.pickup import PickupSettings
+    from plotroom.core.train_holds import HoldRouting
     from plotroom.core.trains import TrainStore
     from plotroom.core.triggers import Trigger
 
@@ -143,6 +144,7 @@ class UnitOfWork:
         search: Search | None = None,
         conflict_repository: str | None = None,
         train_repository: str | None = None,
+        hold_routing: HoldRouting | None = None,
         job_settings: tuple[str, frozenset[JobTarget]] | None = None,
         pickup: PickupSettings | None = None,
         claim_policy: ClaimPolicy | None = None,
@@ -168,6 +170,7 @@ class UnitOfWork:
         self.conflict_repository = conflict_repository
         self._conflicts_changed = False
         self.train_repository = train_repository
+        self.hold_routing = hold_routing
         self.trains_changed = False
         self._read_pulls: dict[int, PullRequest | None] = {}
         self._events = events

@@ -12,6 +12,7 @@ from plotroom.core.intake import append_inbound
 from plotroom.core.lanes import infer_lane
 from plotroom.core.outbox import LEASE_DURATION
 from plotroom.core.pickup import URGENT_PREFIX, charge_delivery
+from plotroom.core.train_holds import HOLD_PREFIX, allow_hold
 from plotroom.core.trigger_actions import DeliveryRoute
 
 if TYPE_CHECKING:
@@ -63,6 +64,10 @@ async def lease_bridge(
     workers = tuple(routes)
     now = uow.now()
     while (action := await uow.bridge_action(workers, format_time(now))) is not None:
+        if action.key.startswith(HOLD_PREFIX) and not await allow_hold(
+            uow, action, routes.get(action.payload["worker"]), board
+        ):
+            continue
         if action.key.startswith(URGENT_PREFIX):
             if not await charge_delivery(uow, action.key):
                 await uow.update_action(replace(action, state="done"))

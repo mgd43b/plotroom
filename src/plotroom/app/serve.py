@@ -682,6 +682,7 @@ class Daemon:
             github_tree_path=remote_tree[0] if remote_tree is not None else None,
             session_workers=desktop.sessions if desktop is not None else None,
             drain_enabled=project_id in self._config.drain_sessions,
+            relay_board=relay.board if relay else None,
             bridge_workers=tuple(
                 worker for worker, route in (routes or {}).items() if route.channel == "switchboard"
             )

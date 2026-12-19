@@ -18,6 +18,8 @@ from plotroom.core.bridge import record_inbound
 from plotroom.core.lanes import holds_lane
 from plotroom.core.ledger import Ledger
 from plotroom.core.pickup import URGENT_PREFIX, current_delivery
+from plotroom.core.train_holds import HOLD_PREFIX, allow_hold, available_locally
+from plotroom.core.trigger_actions import DeliveryRoute
 from plotroom.core.unit_of_work import UnitOfWork
 
 log = logging.getLogger("plotroom.switchboard")
@@ -107,16 +109,31 @@ class Switchboard:
                 raise ValueError("Switchboard did not accept the send")
 
         lane, worker = action.payload.get("lane"), action.payload.get("worker")
-        if lane is None:
+        if lane is None and not action.key.startswith(HOLD_PREFIX):
             await submit()
             return
 
         async def submit_if_current(uow: UnitOfWork) -> None:
-            if action.key.startswith(URGENT_PREFIX) and not await current_delivery(uow, action.key):
-                return
-            if isinstance(worker, str) and await holds_lane(uow, worker, lane):
-                async with asyncio.timeout(PINNED_SEND_TIMEOUT_SECONDS):
-                    await submit()
+            if action.key.startswith(HOLD_PREFIX):
+                current = await uow.trains.hold_action(action.key)
+                if not current or not available_locally(current, uow):
+                    return
+                route = DeliveryRoute("switchboard", address)
+                if not await allow_hold(uow, current, route, self._board):
+                    return
+            else:
+                if action.key.startswith(URGENT_PREFIX) and not await current_delivery(
+                    uow, action.key
+                ):
+                    return
+                if (
+                    not isinstance(worker, str)
+                    or not isinstance(lane, str)
+                    or not await holds_lane(uow, worker, lane)
+                ):
+                    return
+            async with asyncio.timeout(PINNED_SEND_TIMEOUT_SECONDS):
+                await submit()
 
         # Registration has already finished. Serialize only the bounded send with lane changes.
         await self._ledger.run("system", submit_if_current)

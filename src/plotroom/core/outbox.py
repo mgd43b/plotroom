@@ -52,8 +52,19 @@ def lease_request_id(consumer_id: str, request_id: str) -> str:
     return f"{consumer}:{request_id}"
 
 
+async def reconcile_staged_holds(uow: UnitOfWork) -> None:
+    """A changed or disabled drain may never request a lease for an old hold."""
+    from plotroom.core.train_holds import allow_hold_lease
+
+    if uow.train_repository:
+        now = uow.now()
+        for message in await uow.trains.staged_holds(format_time(now)):
+            await allow_hold_lease(uow, asdict(message), now)
+
+
 async def lease_outbox(uow: UnitOfWork, _args: dict[str, Any]) -> dict[str, Any]:
     from plotroom.core.pickup import URGENT_PREFIX, charge_delivery
+    from plotroom.core.train_holds import HOLD_PREFIX, allow_hold_lease
 
     now = uow.now()
     while True:
@@ -63,6 +74,8 @@ async def lease_outbox(uow: UnitOfWork, _args: dict[str, Any]) -> dict[str, Any]
         if lease is None:
             return {"lease": None}
         key = lease.message.action_key
+        if key.startswith(HOLD_PREFIX) and not await allow_hold_lease(uow, lease.render(), now):
+            continue
         if not key.startswith(URGENT_PREFIX) or await charge_delivery(uow, key):
             return {"lease": lease.render()}
         await uow.complete_outbox(lease.act_id, format_time(now))

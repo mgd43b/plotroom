@@ -427,7 +427,11 @@ all three operations. Supply full lowercase commit SHAs and distinct PR numbers 
    both pins and the ordered candidate at landing. Stop if that guarantee is unavailable.
 4. For a failure supply `passed=false` and the known `failed_pr`. Plotroom sends a keyed hold
    to the owning lane and returns the other open members and descendants to the queue.
-   Missing attribution or an unreachable lane raises `train_failure_review` for the orchestrator.
+   A delayed hold goes out only if the original lane still owns the open PR at the failed
+   head and is the worker's only active lane. A shared worker token, a changed or ambiguous
+   destination, a different relay board, or missing ownership evidence raises
+   `train_failure_review`. The orchestrator must verify the failed PR and candidate, then
+   route the hold to the correct session. Plotroom does not retry a referred hold.
    Use `train_status(offset=0)` for up to 32 active candidate SHAs and 32 waiting PRs per
    page. Follow `next_offset` and submit fresh candidates for another attempt.
    Use `train_status(candidate_sha=...)` to recover one train's ordered pins and result.
