@@ -1,4 +1,7 @@
 ---
+tracker_id: "506"
+remote: "https://github.com/mgd43b/plotroom/issues/506"
+tracker_status: backlog
 type: epic
 title: "Textual conflicts before landing"
 parent: initiative-a-larger-setup

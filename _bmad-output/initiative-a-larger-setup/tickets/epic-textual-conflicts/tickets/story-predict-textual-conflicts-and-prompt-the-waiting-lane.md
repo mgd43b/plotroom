@@ -5,9 +5,12 @@ title: "Predict textual conflicts and prompt the waiting lane"
 parent: epic-textual-conflicts
 covers: [R1]
 after: ["100.89", "100.90"]
-refined: false
+refined: true
 hitl: false
 risk: high
+tracker_id: "514"
+remote: "https://github.com/mgd43b/plotroom/issues/514"
+tracker_status: backlog
 ---
 
 # Predict textual conflicts and prompt the waiting lane
@@ -59,7 +62,7 @@ Verify: Use temporary Git histories and a candidate double to inspect warnings, 
 
 ## Notes
 
-- Decision: 2026-12-19, proposed lane order. Own the first migration in this batch and hand off the shared files and lane assignment changes to 92.
+- Decision: 2026-12-19, approved lane order. Own the first migration in this batch and hand off the shared files and lane assignment changes to 92.
 
 - Risk: high. A bad recommendation could direct a lane to the wrong base.
 - Extra check: Repeat the test with two waiting lanes and a delayed merge SHA after restart.

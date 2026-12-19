@@ -5,9 +5,12 @@ title: "Track evidence by work item and release"
 parent: epic-item-evidence
 covers: [R1]
 after: ["100.89", "100.90"]
-refined: false
+refined: true
 hitl: false
 risk: high
+tracker_id: "518"
+remote: "https://github.com/mgd43b/plotroom/issues/518"
+tracker_status: backlog
 ---
 
 # Track evidence by work item and release
@@ -59,7 +62,7 @@ Verify: Replay a mixed release matrix and compare requests and item states with 
 
 ## Notes
 
-- Decision: 2026-12-19, proposed lane order. Hand off the shared integration and run report files to 96 after landing.
+- Decision: 2026-12-19, approved lane order. Hand off the shared integration and run report files to 96 after landing.
 
 - Risk: high. Missing evidence could be mistaken for approval.
 - Extra check: Change a requirement after a pass and check that the obsolete receipt cannot satisfy it.

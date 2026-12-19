@@ -1,4 +1,7 @@
 ---
+tracker_id: "509"
+remote: "https://github.com/mgd43b/plotroom/issues/509"
+tracker_status: backlog
 type: epic
 title: "Evidence for each work item"
 parent: initiative-a-larger-setup

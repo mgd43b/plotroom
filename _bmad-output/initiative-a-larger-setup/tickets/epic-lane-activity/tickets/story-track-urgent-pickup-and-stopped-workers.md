@@ -5,9 +5,12 @@ title: "Track urgent pickup and stopped workers"
 parent: epic-lane-activity
 covers: [R2]
 after: ["100.89", "100.90", 92]
-refined: false
-hitl: true
+refined: true
+hitl: false
 risk: high
+tracker_id: "516"
+remote: "https://github.com/mgd43b/plotroom/issues/516"
+tracker_status: backlog
 ---
 
 # Track urgent pickup and stopped workers
@@ -16,7 +19,7 @@ risk: high
 
 Switchboard acknowledges durable intake. The Claude drain marks outbox delivery done. Board ack handles items. None confirms worker pickup. watcher_not_running counts roles waiting for changes, so it cannot detect a worker crash.
 
-Track deadlines, lane receipts and stop episodes. Matt must choose the policy in Notes before implementation.
+Track deadlines, keyed retries, reassignment proposals, lane receipts and stop episodes.
 
 ## Requirements
 
@@ -27,11 +30,11 @@ Track deadlines, lane receipts and stop episodes. Matt must choose the policy in
 2. **Miss the deadline** (R2)
    **Given** an urgent message without timely pickup, including one still awaiting delivery
    **When** the first tick at or after the deadline runs, followed by retries and replay
-   **Then** open exactly one orchestrator item per missed message. A pickup at or after the deadline still records the miss even before the next tick. Late pickup updates that item and stops outstanding retries without undoing an accepted transfer.
-3. **Select the response** (R2)
+   **Then** open exactly one orchestrator item per missed message. A pickup at or after the deadline still records the miss even before the next tick. Late pickup updates that item and stops outstanding retries without undoing an explicit orchestrator decision.
+3. **Retry delivery and propose reassignment** (R2)
    **Given** a configured escalation policy and a still-current owner
    **When** pickup is overdue
-   **Then** offer reassignment for confirmation or, if explicitly authorized, transfer once to the configured backup after rechecking holds and unpushed work. Retry mode bounds attempts, reuses the logical delivery identity and deduplicates effects. An ambiguous route or absent backup leaves an actionable item.
+   **Then** retry delivery automatically with bounded attempts under the same logical key. Deduplicate effects across restart. Offer reassignment to the orchestrator on the existing item. Neither timeouts nor exhausted retries change the owner or release claims. An ambiguous route leaves the item actionable.
 4. **Detect a stop** (R2)
    **Given** a monitored lane with a heartbeat deadline or a structured crash or safety stop
    **When** the first tick detects a gap or the stop report commits
@@ -59,8 +62,8 @@ Verify: Exercise Switchboard and drain doubles with a fake clock, missed pickup,
 
 ## Notes
 
-- Decision: 2026-12-19, proposed lane order. Hand off shared integration files and the runtime to 94 after landing.
+- Decision: 2026-12-19, approved lane order. Hand off shared integration files and the runtime to 94 after landing.
 
-- Unknown: C1, C4, C7, AD-8, AD-10 and AD-15. A retry sends a message. Reassignment changes ownership, which requires orchestrator authority today. Allow keyed retries and propose a transfer to the orchestrator (recommended), or authorize automatic transfer to a configured backup under amended ownership rules.
+- Decision: On 2026-12-19, the coordinator asked “Approve the list with all six recommended options?” Matt answered “Yes, all recommended”. Retry delivery automatically under a stable key. Propose reassignment to the orchestrator and never transfer ownership automatically (C1, C4, C7, AD-8, AD-10, AD-15).
 - Risk: high. Duplicate delivery or reassignment can start competing work.
-- Extra check: Replay a late pickup after a transfer and verify the new lane and its claims stay intact.
+- Extra check: Replay a late pickup after an orchestrator-approved transfer and verify the new lane and its claims stay intact.

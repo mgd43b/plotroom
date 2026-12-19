@@ -1,4 +1,7 @@
 ---
+tracker_id: "510"
+remote: "https://github.com/mgd43b/plotroom/issues/510"
+tracker_status: backlog
 type: epic
 title: "Durable remote jobs"
 parent: initiative-a-larger-setup
@@ -16,7 +19,7 @@ risk: high
 
 ## Description
 
-Run reports describe state and budget stops send messages. Add durable job identity, detached launch, polling and guarded cancellation.
+Run reports describe state and budget stops send messages. Track jobs launched by the worker, poll for and collect results, and guard cancellation.
 
 ## Outcome
 
@@ -24,7 +27,7 @@ An orchestrator can recover a job after losing its connection without risking a 
 
 ## Requirements
 
-- R1 (parent R8) — Recover detached jobs and collect results after disconnect under the chosen execution boundary. Refuse cancellation without fresh liveness.
+- R1 (parent R8) — Record worker-run jobs, poll for their results and collect them after disconnect. Only the worker executes jobs. Refuse cancellation without fresh liveness.
 
 ## Constraints
 
@@ -44,7 +47,7 @@ C1–C4, C7, C11 and AD-8, AD-12, AD-14, AD-15, AD-17 apply in particular. Each 
 
 ## Boundaries
 
-Owns job records and reconciliation. Execution authority depends on the selected policy. Job results never establish approval or evidence automatically.
+Owns job records and reconciliation. The worker owns execution. Plotroom only tracks jobs, polls for results and guards cancellation. Job results never establish approval or evidence automatically.
 
 ## References
 
@@ -57,4 +60,4 @@ Owns job records and reconciliation. Execution authority depends on the selected
 - Extra check: Race a host restart against a cancel request and prove no unrelated process receives the signal.
 
 - Decision: 2026-12-19, the first integrated check is story 96. Disconnect the orchestrator from a host double, collect one result after restart and inspect the cancel trace during an outage.
-- Open question: 96 (C1–C4, C7, C11, AD-8, AD-12, AD-14, AD-15 and AD-17). Have a worker own execution and report results (recommended), authorize an explicit restricted job adapter with a new action boundary, or defer. No option permits deployment, infrastructure changes or trigger-driven spending.
+- Decision: 2026-12-19, story 96. The worker owns execution and reports to Plotroom. Plotroom records job identity, polls for and collects results, and guards cancellation. It launches nothing (C1–C4, C7, C11, AD-8, AD-12, AD-14, AD-15, AD-17).

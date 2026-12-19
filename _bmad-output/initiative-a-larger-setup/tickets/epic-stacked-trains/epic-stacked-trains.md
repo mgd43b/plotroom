@@ -1,4 +1,7 @@
 ---
+tracker_id: "508"
+remote: "https://github.com/mgd43b/plotroom/issues/508"
+tracker_status: backlog
 type: epic
 title: "Stacked trains at the merge gate"
 parent: initiative-a-larger-setup
@@ -16,7 +19,7 @@ risk: high
 
 ## Description
 
-Single-PR verdicts and fixture writes have no train lineage. Track ordered candidates, reject stale passes and unwind failures.
+Single-PR verdicts and fixture writes have no train lineage. Track ordered candidates, advise the clerk or orchestrator, reject stale passes and unwind failures.
 
 ## Outcome
 
@@ -24,7 +27,7 @@ The clerk can tell which tested train is still safe to land and which candidates
 
 ## Requirements
 
-- R1 (parent R6) — Record bounded trains and their exact tested bases, allow only fresh passing candidates under the chosen landing authority, and unwind failures with holds.
+- R1 (parent R6) — Record bounded trains and their exact tested bases, return fresh passing verdicts to the clerk or orchestrator, test landing only in a fixture, and unwind failures with holds.
 
 ## Constraints
 
@@ -57,4 +60,4 @@ Owns train lineage, limits, results and the candidate feed to epic 101. A queue 
 - Extra check: Submit a forged pass from a worker and check that neither the candidate feed nor the verdict changes.
 
 - Decision: 2026-12-19, the first integrated check is story 94. Run the queue double through a successful landing, tip race, failed ancestor and limit violations.
-- Open question: 94 (C1, C3, C4, R10, R22, AD-8, AD-11 and AD-16). Keep verdicts for clerk or orchestrator execution with simulated landing (recommended), or authorize a live atomic writer behind the separate per-project controller_merges switch. Keep it off by default.
+- Decision: 2026-12-19, story 94. Return train verdicts for clerk or orchestrator execution. Exercise landing only in a fixture. No live atomic writer (C1, C3, C4, R10, R22, AD-8, AD-11, AD-16).

@@ -5,9 +5,12 @@ title: "fix: Explain how to change a busy listen port"
 parent: none
 covers: []
 after: []
-refined: false
+refined: true
 hitl: false
 risk: low
+tracker_id: "521"
+remote: "https://github.com/mgd43b/plotroom/issues/521"
+tracker_status: backlog
 ---
 
 # fix: Explain how to change a busy listen port
@@ -51,6 +54,6 @@ Verify: Start with a held test port and then port zero, and check the guide and 
 
 ## Notes
 
-- Decision: 2026-12-19, proposed lane order. Independent lane. Reserve the README, running guide and server startup files before editing.
+- Decision: 2026-12-19, approved lane order. Independent lane. Reserve the README, running guide and server startup files before editing.
 
 - Risk: low. An unclear error delays setup.

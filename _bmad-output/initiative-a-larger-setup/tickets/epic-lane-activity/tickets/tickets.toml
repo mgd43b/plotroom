@@ -2,24 +2,22 @@
 id = 92
 type = "story"
 title = "Keep claims while work continues"
-description = "Path claims and lane assignments have separate lifetimes. Link them to evidence and expose only genuinely free work. Provides typed heartbeat and hold checks to 93."
+description = "Path claims and lane assignments have separate lifetimes. Use structured evidence, propose release of quiet claims and expose only genuinely free work. Provides typed heartbeat and hold checks to 93."
 verify = "Advance a fake clock across the quiet window with each signal, then inspect the audit record and assignment eligibility."
 covers = ["R1"]
 after = ["100.89", "100.90"]
-hitl = true
+hitl = false
 risk = "high"
 refine = true
-unknown = "Who may release a quiet claim and how may messages name work?"
 
 [[entry]]
 id = 93
 type = "story"
 title = "Track urgent pickup and stopped workers"
-description = "Transport receipts and wait counts cannot prove pickup or worker health. Track deadlines, lane receipts and stop episodes. Uses 92 for lane identity, heartbeat and ownership checks."
+description = "Transport receipts and wait counts cannot prove pickup or worker health. Track deadlines, keyed retries, reassignment proposals, lane receipts and stop episodes. Uses 92 for lane identity, heartbeat and ownership checks."
 verify = "Exercise Switchboard and drain doubles with a fake clock, missed pickup, recovery and a shared worker."
 covers = ["R2"]
 after = ["100.89", "100.90", 92]
-hitl = true
+hitl = false
 risk = "high"
 refine = true
-unknown = "May a missed pickup trigger automatic reassignment?"

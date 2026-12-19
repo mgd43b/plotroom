@@ -5,9 +5,12 @@ title: "Connect one project to GitHub Enterprise Server"
 parent: epic-github-at-scale
 covers: [R1]
 after: []
-refined: false
-hitl: true
+refined: true
+hitl: false
 risk: high
+tracker_id: "512"
+remote: "https://github.com/mgd43b/plotroom/issues/512"
+tracker_status: backlog
 ---
 
 # Connect one project to GitHub Enterprise Server
@@ -16,7 +19,7 @@ risk: high
 
 Project validation permits only api.github.com and local HTTP test fixtures for PATs. App credentials separately pin the installation API so a configured URL cannot redirect signed requests. The reader appends /graphql to the REST base and pins API versions. That gives the wrong GraphQL path on GHES.
 
-Add trusted REST, GraphQL and web URLs with host-bound credentials and capability checks. Matt must choose the policy in Notes before implementation.
+Require REST, GraphQL and web URLs to share one explicitly trusted HTTPS GHES origin. Bind credentials to that host and check its capabilities.
 
 ## Requirements
 
@@ -63,6 +66,6 @@ Verify: Run all GitHub tools against custom HTTPS paths with both credentials an
 
 ## Notes
 
-- Unknown: C2, C13, AD-12 and the deliberate host guard. The current allowlist prevents sending bearer tokens and signed App requests to an arbitrary host. GHES changes that trust boundary. Allow only an explicitly trusted HTTPS origin for all three bases (recommended), or retain the guard and defer GHES. Never accept an arbitrary API URL.
+- Decision: On 2026-12-19, the coordinator asked “Approve the list with all six recommended options?” Matt answered “Yes, all recommended”. Trust only one explicitly configured HTTPS GHES origin per project for REST, GraphQL and web bases. Bind credentials to that host and reject arbitrary API URLs (C2, C13, AD-12).
 - Risk: high. A misdirected token exposes a repository.
 - Extra check: Compare request traces for two projects with identical repository and installation IDs on different hosts.

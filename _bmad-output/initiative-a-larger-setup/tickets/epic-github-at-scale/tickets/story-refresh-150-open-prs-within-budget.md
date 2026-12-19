@@ -5,9 +5,12 @@ title: "Refresh 150 open PRs within budget"
 parent: epic-github-at-scale
 covers: [R2]
 after: [89]
-refined: false
+refined: true
 hitl: false
 risk: high
+tracker_id: "513"
+remote: "https://github.com/mgd43b/plotroom/issues/513"
+tracker_status: backlog
 ---
 
 # Refresh 150 open PRs within budget
