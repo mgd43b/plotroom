@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.0 (2026-12-19)
+
+## What's Changed
+* docs: record approved tickets for a larger setup by @mgd43b in https://github.com/mgd43b/plotroom/pull/504
+* fix: explain how to change a busy listen port by @mgd43b in https://github.com/mgd43b/plotroom/pull/523
+* feat: connect one project to GitHub Enterprise Server by @mgd43b in https://github.com/mgd43b/plotroom/pull/524
+* feat: refresh 150 open PRs within budget by @mgd43b in https://github.com/mgd43b/plotroom/pull/525
+* feat: predict textual conflicts and prompt waiting lanes by @mgd43b in https://github.com/mgd43b/plotroom/pull/526
+* feat: keep claims while work continues by @mgd43b in https://github.com/mgd43b/plotroom/pull/527
+* feat: gate stacked trains on the tested tip by @mgd43b in https://github.com/mgd43b/plotroom/pull/528
+* feat: track urgent pickup and stopped workers by @mgd43b in https://github.com/mgd43b/plotroom/pull/529
+* feat: track evidence by work item and release by @mgd43b in https://github.com/mgd43b/plotroom/pull/530
+* feat: recover remote job results after disconnect by @mgd43b in https://github.com/mgd43b/plotroom/pull/531
+* feat: reference external decision log entries from decide and ask by @mgd43b in https://github.com/mgd43b/plotroom/pull/532
+* docs: update the README for larger Plotroom setups by @mgd43b in https://github.com/mgd43b/plotroom/pull/533
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.10.1...v0.11.0
+
 ## 0.10.1 (2026-12-18)
 
 ## What's Changed
