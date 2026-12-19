@@ -52,7 +52,7 @@ from plotroom.ports.github_write import (
 )
 
 REPO = "example/demo"
-API = "https://api.github.test"
+API = "http://127.0.0.1:1"
 HEAD, BASE, TIP, NEXT = (value * 40 for value in "abcd")
 WORKFLOW = "ci.yml"
 KEY = f"branch_update:7:{HEAD}"

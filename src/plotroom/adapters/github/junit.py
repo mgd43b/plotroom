@@ -590,7 +590,12 @@ def _download_url(value: str, api_url: str, *, extra_hosts: str | None = None) -
     url = httpx.URL(value)
     if url.userinfo or url.scheme not in {"https", "http"}:
         raise JUnitEvidenceError("Invalid JUnit download origin")
-    if _loopback_origin(url, httpx.URL(api_url)):
+    api = httpx.URL(api_url)
+    if api.path == "/api/v3":
+        if not value.startswith(api_url.removesuffix("/api/v3") + "/") or url.scheme != "https":
+            raise JUnitEvidenceError("Untrusted GitHub Enterprise Server download origin")
+        return url
+    if _loopback_origin(url, api):
         return url
     azure_blob = re.fullmatch(r"[a-z0-9]{3,24}\.blob\.core\.windows\.net", url.host)
     if (

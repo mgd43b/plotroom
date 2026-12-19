@@ -22,6 +22,7 @@ from plotroom.adapters.github import (
     GitHubUnavailable,
     is_rate_limited,
 )
+from plotroom.adapters.github.enterprise import GitHubEnterprise
 from plotroom.ports.clock import Clock
 
 _READ_PERMISSIONS = {
@@ -108,15 +109,20 @@ class GitHubAppCredential:
         repository: str,
         api_url: str,
         clock: Clock,
+        *,
+        enterprise: GitHubEnterprise | None = None,
     ) -> None:
-        if api_url != GITHUB_API:
+        self._enterprise = enterprise
+        if enterprise:
+            enterprise.check_base(api_url)
+        elif api_url != GITHUB_API:
             raise ValueError("GitHub App credentials require https://api.github.com")
         if type(installation_id) is not int or installation_id < 1:
             raise ValueError("GitHub App credentials require a positive installation ID")
         self._client_id = client_id
         self._key_file = key_file
         self._owner, self._repository = repository.split("/", 1)
-        self._installation = f"{GITHUB_API}/app/installations/{installation_id}"
+        self._installation = f"{api_url}/app/installations/{installation_id}"
         self._clock = clock
         self._lock = asyncio.Lock()
         self._last_now: datetime | None = None
@@ -159,11 +165,14 @@ class GitHubAppCredential:
             "Accept-Encoding": "identity",
             "X-GitHub-Api-Version": API_VERSION,
         }
+        operation = "App installation"
         try:
             async with httpx.AsyncClient(
                 timeout=15, follow_redirects=False, trust_env=False
             ) as client:
                 async with client.stream("GET", self._installation, headers=headers) as response:
+                    if self._enterprise:
+                        self._enterprise.observe(operation, response)
                     installation = await _response_payload(
                         response, 200, "Cannot read the configured GitHub App installation"
                     )
@@ -177,15 +186,22 @@ class GitHubAppCredential:
                     raise GitHubUnavailable(
                         "GitHub App installation does not own the configured repository"
                     )
+                operation = "App token"
                 async with client.stream(
                     "POST",
                     f"{self._installation}/access_tokens",
                     headers=headers,
                     json={"repositories": [self._repository], "permissions": _READ_PERMISSIONS},
                 ) as response:
+                    if self._enterprise:
+                        self._enterprise.observe(operation, response)
                     payload = await _response_payload(
                         response, 201, "Cannot mint a GitHub App installation token"
                     )
+        except GitHubRateLimited:
+            if self._enterprise:
+                self._enterprise.failure(operation, "rate limit")
+            raise
         except httpx.RequestError:
             raise GitHubUnavailable("GitHub App credential request failed") from None
 

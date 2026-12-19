@@ -669,17 +669,20 @@ async def test_daemon_killed_mid_poll_replays_from_committed_cursor(
         await asyncio.to_thread(first.process.wait, HANG_GUARD)
         release.set()
         assert await store.fetch_cursor(REPO, PULL_REQUESTS) == baseline
-        assert [event.kind for event in await store.events_after(0)] == [PR_OPENED]
+        first_events = await store.events_after(0)
+        assert [event.kind for event in first_events] == ["github.origin_bound", PR_OPENED]
+        assert first_events[0].fields == {"origin": github_fixture.url}
         restarted = start_plotroom("serve", "--config", str(config))
         try:
             await asyncio.to_thread(restarted.wait_for_log, "serving")
             async with asyncio.timeout(12):
-                while len(await store.events_after(0)) < 3:  # noqa: ASYNC110 - daemon subprocess
+                while len(await store.events_after(0)) < 4:  # noqa: ASYNC110 - daemon subprocess
                     await asyncio.sleep(0.02)
             cursor = await store.fetch_cursor(REPO, PULL_REQUESTS)
             assert cursor is not None
             assert cursor.generation > baseline.generation
             assert [event.kind for event in await store.events_after(0)] == [
+                "github.origin_bound",
                 PR_OPENED,
                 PR_CLOSED,
                 PR_OPENED,

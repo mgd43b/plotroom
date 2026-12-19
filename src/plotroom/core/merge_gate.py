@@ -96,6 +96,7 @@ class GatePolicy:
     wait_for_main_tip: bool = False
     # Dispatch wait. Main CI evidence ages under max_age like the other poll reads.
     main_tip_grace: timedelta = timedelta(seconds=DEFAULT_MAIN_TIP_GRACE_SECONDS)
+    github_host: str | None = None
 
 
 @dataclass(frozen=True)

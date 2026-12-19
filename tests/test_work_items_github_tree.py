@@ -79,7 +79,7 @@ class GitFixture:
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
-        assert request.url.host == "github.test"
+        assert request.url.host == "127.0.0.1"
         path = request.url.path.removeprefix(PREFIX)
         self.requests.append(path)
         if path == "":
@@ -108,7 +108,7 @@ class GitFixture:
 
     def source(self, installation: Path, path: str = SOURCE) -> GitHubTicketTree:
         return GitHubTicketTree(
-            GitHubReadClient("https://github.test", REPOSITORY),
+            GitHubReadClient("http://127.0.0.1:1", REPOSITORY),
             LocalGitHubCredential("FIXTURE_TOKEN", {"FIXTURE_TOKEN": TOKEN}, None),
             path,
             partial(read_ticket_tree, installation),

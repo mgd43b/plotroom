@@ -129,15 +129,18 @@ async def fetch_comments(
         client, token, "/issues/comments", params=params, recent=not watermark
     ):
         observed.append(row)
-    return _comments(observed, issues, watermark)
+    return _comments(api, observed, issues, watermark)
 
 
 def _comments(
-    observed: list[Row], issues: frozenset[int], latest: str = ""
+    api: GitHubReadClient, observed: list[Row], issues: frozenset[int], latest: str = ""
 ) -> tuple[tuple[GitHubRecord, ...], str]:
     records: dict[str, GitHubRecord] = {}
     for row in observed:
-        n = _issue_number(string(row["issue_url"]))
+        url = string(row["issue_url"])
+        n = _issue_number(url)
+        if api.capabilities and url.lower() != f"{api.endpoint}/issues/{n}".lower():
+            raise GitHubUnavailable("GitHub returned an untrusted comment issue URL")
         identifier = number(row["id"])
         updated = format_time(datetime.fromisoformat(string(row["updated_at"])))
         latest = max(latest, updated)
@@ -177,7 +180,7 @@ async def fetch_issue_comments(
         for row in observed
     ):
         raise GitHubUnavailable("GitHub returned a comment for a different issue")
-    comments, _ = _comments(observed, frozenset({issue}))
+    comments, _ = _comments(api, observed, frozenset({issue}))
     if len(comments) != len(observed):
         raise GitHubUnavailable("GitHub returned duplicate comments in issue history")
     # A replacement during offset pagination can preserve the count while shifting a page.
@@ -214,15 +217,18 @@ async def fetch_comment_backfill(
         )
         records.extend(batch)
         if not more:
-            return _comments(records, issues)[0], "done"
-    return _comments(records, issues)[0], str(page + 4)
+            return _comments(api, records, issues)[0], "done"
+    return _comments(api, records, issues)[0], str(page + 4)
 
 
-def _related(row: Row, repository: str) -> int | str:
+def _related(row: Row, api: GitHubReadClient) -> int | str:
     n = number(row["number"])
-    owner_repo = urlsplit(string(row["repository_url"])).path.lower().split("/")[-2:]
+    url = string(row["repository_url"])
+    owner_repo = urlsplit(url).path.lower().split("/")[-2:]
     qualified = "/".join(owner_repo)
-    return n if qualified == repository else f"{qualified}#{n}"
+    if api.capabilities and url.lower() != f"{api.api_url}/repos/{qualified}".lower():
+        raise GitHubUnavailable("GitHub returned an untrusted issue repository URL")
+    return n if qualified == api.repository else f"{qualified}#{n}"
 
 
 async def _relations(
@@ -232,7 +238,7 @@ async def _relations(
     related: dict[str, list[int | str]] = {}
     for key, endpoint in (("sub_issues", "sub_issues"), ("blocked_by", "dependencies/blocked_by")):
         references = [
-            _related(row, api.repository)
+            _related(row, api)
             async for row in api.pages(
                 client,
                 token,

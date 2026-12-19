@@ -26,6 +26,7 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 from plotroom.adapters.claude_desktop import ClaudeDesktopReader
 from plotroom.adapters.embedding_http import HttpEmbedder
 from plotroom.adapters.github import (
+    GITHUB_API,
     GitHubCredential,
     GitHubPoller,
     LocalGitHubCredential,
@@ -35,6 +36,7 @@ from plotroom.adapters.github import (
 from plotroom.adapters.github.app_credential import GitHubAppCredential
 from plotroom.adapters.github.budget import RateBudget
 from plotroom.adapters.github.details import GitHubDetailPoller
+from plotroom.adapters.github.enterprise import GitHubEnterprise
 from plotroom.adapters.github.read import GitHubReadClient
 from plotroom.adapters.github.ref_credential import ReferencedGitHubCredential
 from plotroom.adapters.github.ticket_tree import GitHubTicketTree
@@ -78,7 +80,7 @@ from plotroom.app.tokens import TokenRegistry
 from plotroom.core.actions import SWITCHBOARD_SEND
 from plotroom.core.ask_checks import DEFAULT_ASK_STALE_DAYS
 from plotroom.core.catalog import build_catalog, register_bridge
-from plotroom.core.events import LedgerError
+from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.ledger import Ledger
 from plotroom.core.routing import seed_routes
 from plotroom.core.search import SemanticSearch, backfill_search, follow_search_embeddings
@@ -262,6 +264,10 @@ class _ServingLedgers(Mapping[str, Ledger]):
     def __contains__(self, project_id: object) -> bool:
         project = self._projects.get(project_id) if isinstance(project_id, str) else None
         return project is not None and project.ledger is not None and not project.damaged
+
+
+class _OriginMismatch(ValueError):
+    """The GitHub history in a project belongs to a different origin."""
 
 
 class Daemon:
@@ -513,7 +519,7 @@ class Daemon:
             ) as exc:
                 reason = (
                     str(exc)
-                    if isinstance(exc, ProjectMigrationError)
+                    if isinstance(exc, (ProjectMigrationError, _OriginMismatch))
                     else "cannot initialize the SQLite project ledger"
                 )
                 log.error("project not ready", extra={"project": project_id, "reason": reason})
@@ -566,6 +572,21 @@ class Daemon:
         source = self._config.ticket_trees.get(project_id)
         work_items: WorkItemSource | None = BmadTicketTree(*source) if source is not None else None
         github = self._config.github.get(project_id)
+        enterprise = None
+        binding = None
+        if github:
+            if github.ghes_origin is not None:
+                enterprise = GitHubEnterprise(github.ghes_origin)
+                enterprise.check_base(github.api_url)
+            origin = enterprise.origin if enterprise else github.api_url
+            if origin == GITHUB_API:
+                origin = "https://github.com"
+            previous = await project.store.github_origin()
+            if previous is not None and previous != origin:
+                raise _OriginMismatch(
+                    "GitHub origin changed. Restore the previous setting or use a fresh project."
+                )
+            binding = NewEvent("github", "github.origin_bound", "project", {"origin": origin})
         desktop = self._config.session_readers.get(project_id)
         repository = github.repository if github is not None else None
         remote_tree = self._config.github_ticket_trees.get(project_id)
@@ -645,6 +666,10 @@ class Daemon:
             semantic_search=semantic_search,
         )
         project.ledger.start()
+        if binding is not None:
+            await project.ledger.append("system", binding)
+        if enterprise:
+            project.ledger.github_capabilities = enterprise.report
         if route_seeds := self._config.routes.get(project_id):
             await project.ledger.run("system", partial(seed_routes, routes=route_seeds))
         await project.ledger.initialize_overlaps()
@@ -694,6 +719,7 @@ class Daemon:
                     github.repository,
                     github.api_url,
                     self._clock,
+                    enterprise=enterprise,
                 )
             elif github.token_ref is not None:
                 resolver = self._secret_resolvers[reference_scheme(github.token_ref) or ""]
@@ -703,7 +729,7 @@ class Daemon:
                     github_secret_name(project_id), os.environ, github.token_file
                 )
             budget = RateBudget(self._clock, github.rate_floor)
-            api = GitHubReadClient(github.api_url, github.repository, budget)
+            api = GitHubReadClient(github.api_url, github.repository, budget, enterprise=enterprise)
             wake = None
             if project_id in self._webhook_keys.sources:
                 wake = WakeQueue(
@@ -717,7 +743,9 @@ class Daemon:
                 self._clock,
                 github.repository,
                 credential,
-                PullRequestFetcher(github.api_url, github.repository, budget),
+                PullRequestFetcher(
+                    github.api_url, github.repository, budget, enterprise=enterprise
+                ),
                 github.poll_seconds,
                 budget,
                 wake,

@@ -43,7 +43,7 @@ from plotroom.core.next_items import Item
 from plotroom.core.unit_of_work import UnitOfWork
 
 REPO = "fixture/epic4"
-API = "https://epic4.invalid"
+API = "http://127.0.0.1:1"
 MAIN = "a" * 40
 BASE = "b" * 40
 OTHER = "c" * 40
@@ -495,7 +495,7 @@ async def running_daemon(
         await stop_daemon(daemon, task)
 
 
-async def call(client: Client, name: str, **arguments: Any) -> Row:
+async def call(client: Client, name: str, /, **arguments: Any) -> Row:
     result = tool_json(await client.call_tool(name, arguments))
     assert result["ok"], result
     return result["data"]

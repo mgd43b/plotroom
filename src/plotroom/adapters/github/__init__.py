@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import re
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 from contextlib import suppress
@@ -12,8 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Protocol, cast, runtime_checkable
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 
 import httpx
 
@@ -48,6 +48,9 @@ from plotroom.core.merge_gate import (
 )
 from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.clock import Clock
+
+if TYPE_CHECKING:
+    from plotroom.adapters.github.enterprise import GitHubEnterprise
 
 
 class ForcedPoll(Protocol):
@@ -157,18 +160,16 @@ def is_rate_limited(response: httpx.Response) -> bool:
 def is_github_api_url(value: str) -> bool:
     if value == GITHUB_API:
         return True
-    try:
-        url = urlsplit(value)
-        return (
-            url.scheme == "http"
-            and url.hostname in ("127.0.0.1", "::1")
-            and url.port is not None
-            and url.username is None
-            and not (url.path or url.query or url.fragment)
-            and value == f"http://{url.netloc}"
-        )
-    except ValueError:
-        return False
+    match = re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]):([0-9]{1,5})", value)
+    return match is not None and 1 <= int(match[1]) <= 65535
+
+
+def check_read_base(api_url: str, enterprise: GitHubEnterprise | None) -> None:
+    """Enforce the same allowlist even for readers constructed outside the daemon."""
+    if enterprise is not None:
+        enterprise.check_base(api_url)
+    elif not is_github_api_url(api_url):
+        raise ValueError("Untrusted GitHub API origin")
 
 
 class GitHubCredential(Protocol):
@@ -300,7 +301,16 @@ class PullPage:
 class PullRequestFetcher:
     """Fetch one resource. Pagination stays on the configured repository endpoint."""
 
-    def __init__(self, api_url: str, repository: str, budget: RateBudget | None = None) -> None:
+    def __init__(
+        self,
+        api_url: str,
+        repository: str,
+        budget: RateBudget | None = None,
+        *,
+        enterprise: GitHubEnterprise | None = None,
+    ) -> None:
+        self._enterprise = enterprise
+        check_read_base(api_url, enterprise)
         self._endpoint = httpx.URL(f"{api_url}/repos/{repository}/pulls")
         self._budget = budget
 
@@ -332,6 +342,7 @@ class PullRequestFetcher:
                 self._budget.admit()
             response = await client.get(
                 self._endpoint,
+                follow_redirects=False,
                 params={**query, "page": str(page)},
                 headers={
                     "Authorization": f"Bearer {token}",
@@ -341,8 +352,14 @@ class PullRequestFetcher:
             )
             if self._budget is not None:
                 self._budget.observe(response)
+            if self._enterprise:
+                self._enterprise.observe("pull list", response)
             if is_rate_limited(response):
+                if self._enterprise:
+                    self._enterprise.failure("pull list", "rate limit")
                 raise GitHubRateLimited(response.headers)
+            if self._enterprise and response.status_code == 404:
+                raise GitHubUnavailable("GitHub pull list endpoint unavailable")
             if response.status_code in (401, 403, 404):
                 raise GitHubUnavailable("GitHub denied access to the configured repository")
             if response.status_code != 200:

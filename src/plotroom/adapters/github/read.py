@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
+from urllib.parse import unquote
 
 import httpx
 
@@ -16,9 +17,11 @@ from plotroom.adapters.github import (
     GitHubRefused,
     GitHubServerError,
     GitHubUnavailable,
+    check_read_base,
     is_rate_limited,
 )
 from plotroom.adapters.github.budget import RateBudget
+from plotroom.adapters.github.enterprise import GitHubEnterprise, rest_operation
 from plotroom.core.events import format_time
 from plotroom.core.github import MergeRecord, PullRequest, valid_git_sha
 
@@ -155,8 +158,50 @@ def _authorization_failure(error: Row) -> bool:
     )
 
 
+def _check_thread_fields(connection: Row, cadence: bool) -> None:
+    """Check the nested selection before a consumer can use a partial page."""
+    page = obj(connection["pageInfo"])
+    if type(connection["totalCount"]) is not int or type(page["hasNextPage"]) is not bool:
+        raise GitHubShapeError("missing review thread pagination")
+    if page["hasNextPage"]:
+        string(page["endCursor"])
+    for thread in rows(connection["nodes"]):
+        string(thread["id"])
+        if type(thread["isResolved"]) is not bool:
+            raise GitHubShapeError("missing review thread resolution")
+        if not cadence:
+            string(thread["path"])
+            if thread["line"] is not None:
+                number(thread["line"])
+            continue
+        comments = obj(thread["comments"])
+        if (
+            type(comments["totalCount"]) is not int
+            or type(obj(comments["pageInfo"])["hasNextPage"]) is not bool
+        ):
+            raise GitHubShapeError("missing review comment pagination")
+        for comment in rows(comments["nodes"]):
+            string(comment["id"])
+            string(comment["authorAssociation"])
+            actor = obj(comment["author"])
+            string(actor["login"])
+            string(actor["__typename"])
+            if comment["replyTo"] is not None:
+                string(obj(comment["replyTo"])["id"])
+
+
 class GitHubReadClient:
-    def __init__(self, api_url: str, repository: str, budget: RateBudget | None = None) -> None:
+    def __init__(
+        self,
+        api_url: str,
+        repository: str,
+        budget: RateBudget | None = None,
+        *,
+        enterprise: GitHubEnterprise | None = None,
+    ) -> None:
+        self.capabilities = enterprise
+        check_read_base(api_url, enterprise)
+        self.graphql_url = enterprise.graphql if enterprise else f"{api_url}/graphql"
         self.api_url = api_url
         self.repository = repository
         self.budget = budget
@@ -174,7 +219,25 @@ class GitHubReadClient:
         etag: str | None = None,
         artifact_redirect: bool = False,
         api_version: str = API_VERSION,
+        operation: str = "",
     ) -> tuple[Any, httpx.Response]:
+        scope = ""
+        if self.capabilities:
+            if query is not None:
+                scope = str(query["variables"]["number"])
+                if url != self.graphql_url:
+                    raise GitHubUnavailable("Untrusted GitHub GraphQL destination")
+            else:
+                # Check before HTTPX or a proxy normalizes dot segments into a web path.
+                path = url.removeprefix(self.endpoint)
+                if (
+                    path == url
+                    or (path and not path.startswith("/"))
+                    or ".." in unquote(path).replace("\\", "/").split("/")
+                ):
+                    raise GitHubUnavailable("Untrusted GitHub REST destination")
+                operation = rest_operation(path)
+                scope = path
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
@@ -195,6 +258,10 @@ class GitHubReadClient:
             self.requests += 1
             if self.budget is not None:
                 self.budget.observe(response)  # a 304 still says how much is left
+            if self.capabilities:
+                self.capabilities.observe(
+                    operation, response, graphql=query is not None, scope=scope
+                )
             if (response.status_code == 304 and etag is not None) or (
                 response.status_code == 302 and artifact_redirect
             ):
@@ -212,6 +279,8 @@ class GitHubReadClient:
                     )
                 )
             ):
+                if self.capabilities:
+                    self.capabilities.failure(operation, "rate limit", scope)
                 raise GitHubRateLimited(response.headers)
             if response.status_code != 200:
                 path = httpx.URL(url).path
@@ -223,9 +292,50 @@ class GitHubReadClient:
                     raise GitHubServerError(response.status_code, path)
                 raise GitHubHTTPError(response.status_code, path)
             try:
-                return json.loads(body), response
+                result = json.loads(body)
+                if self.capabilities and query is not None:
+                    self._graphql_capabilities(operation, result, response, scope)
+                return result, response
             except ValueError:
                 raise GitHubReplyError("GitHub returned invalid JSON") from None
+
+    def _graphql_capabilities(
+        self, operation: str, result: Any, response: httpx.Response, scope: str
+    ) -> None:
+        assert self.capabilities
+        document = obj(result)
+        if document.get("errors"):
+            errors = rows(document["errors"])
+            if response.headers.get("X-RateLimit-Remaining") == "0" or any(
+                error.get("type") == "RATE_LIMITED"
+                or "rate limit" in str(error.get("message", "")).lower()
+                for error in errors
+            ):
+                self.capabilities.failure(operation, "rate limit", scope)
+                raise GitHubRateLimited(response.headers)
+            if any(_authorization_failure(error) for error in errors):
+                self.capabilities.failure(operation, "authentication", scope)
+                raise GitHubRefused(403, "/api/graphql")
+            self.capabilities.failure(operation, "GraphQL field unavailable", scope)
+            raise GitHubReplyError(f"{operation} field unavailable")
+        try:
+            repository = obj(obj(document["data"])["repository"])
+            pull = obj(repository["pullRequest"])
+            if operation == "GraphQL merge record":
+                if not {"mergeCommit", "mergedBy", "autoMergeTimeline"} <= pull.keys():
+                    raise KeyError
+            else:
+                cadence = operation == "GraphQL cadence threads"
+                if cadence:
+                    string(repository["nameWithOwner"])
+                    string(pull["id"])
+                    number(pull["number"])
+                    string(obj(pull["author"])["login"])
+                string(pull["headRefOid"])
+                _check_thread_fields(obj(pull["reviewThreads"]), cadence)
+        except KeyError, GitHubShapeError:
+            self.capabilities.failure(operation, "GraphQL field unavailable", scope)
+            raise GitHubReplyError(f"{operation} field unavailable") from None
 
     async def get(
         self,
@@ -461,7 +571,8 @@ class GitHubReadClient:
         result, response = await self._read(
             client,
             token,
-            f"{self.api_url}/graphql",
+            self.graphql_url,
+            operation="GraphQL merge record",
             query={
                 "query": PULL_MERGE_SHA_QUERY,
                 "variables": {"owner": owner, "name": name, "number": number(pull.number)},
@@ -537,7 +648,10 @@ class GitHubReadClient:
             result, response = await self._read(
                 client,
                 token,
-                f"{self.api_url}/graphql",
+                self.graphql_url,
+                operation="GraphQL review threads"
+                if cadence is None
+                else "GraphQL cadence threads",
                 query={
                     "query": REVIEW_THREADS_QUERY if cadence is None else CADENCE_THREADS_QUERY,
                     "variables": {"owner": owner, "name": name, "number": pull, "after": cursor},
