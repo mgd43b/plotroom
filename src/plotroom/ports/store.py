@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from plotroom.core.log_retention import KeptLog
     from plotroom.core.merge_gate import GateSnapshot
     from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
+    from plotroom.core.trains import TrainStore
     from plotroom.core.triggers import Trigger
     from plotroom.core.worker_ci import OwnedJobLog, PullCi
 
@@ -41,15 +42,15 @@ class ConflictReader(Protocol):
     async def github_resource(
         self, repository: str, resource: str, scope: str
     ) -> GitHubResource | None: ...
-    async def conflict_candidate(self, repo: str) -> Candidate | None: ...
+    async def conflict_candidates(self, repo: str) -> dict[int, Candidate]: ...
     async def conflict_cache(self, repo: str, pr: int | None) -> dict[tuple[int, int], Result]: ...
     async def pending_landings(self, repo: str, offset: int, limit: int) -> list[Landing]: ...
 
 
 @runtime_checkable
 class ConflictWriter(ConflictReader, Protocol):
-    async def set_candidate(
-        self, repo: str, value: Candidate | None, *, withdraw: bool = False
+    async def set_candidates(
+        self, repo: str, value: dict[int, Candidate], *, withdraw: bool = False
     ) -> None: ...
     async def prune_conflicts(self, repo: str, branch: str, tip: str, queue: str) -> None: ...
     async def save_comparisons(self, repo: str, rows: list[tuple[Comparison, Result]]) -> None: ...
@@ -62,7 +63,12 @@ class ConflictStore(Protocol):
     def conflict_reader(self) -> AbstractAsyncContextManager[ConflictReader]: ...
 
     async def read_merge_gate(
-        self, repository: str | None, number: int, *, conflict_offset: int | None = None
+        self,
+        repository: str | None,
+        number: int,
+        *,
+        conflict_offset: int | None = None,
+        train_tracking: bool = False,
     ) -> GateSnapshot: ...
 
 
@@ -72,6 +78,12 @@ class ClaimWriter(Protocol):
     async def link_claims(self, lane: str, globs: list[str], link: ClaimLink) -> None: ...
     async def save_item_activity(self, item: ItemActivity) -> None: ...
     async def save_branch_activity(self, activity: BranchActivity) -> None: ...
+
+
+@runtime_checkable
+class TrainWriter(Protocol):
+    @property
+    def trains(self) -> TrainStore: ...
 
 
 class Transaction(Protocol):

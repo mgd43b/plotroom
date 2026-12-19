@@ -41,6 +41,7 @@ from plotroom.core.roles import role_family
 from plotroom.core.routing import validate_route_label
 from plotroom.core.run_reports import validate_identity
 from plotroom.core.snapshot import DEFAULT_SNAPSHOT_BUDGET, MIN_BOARD_BUDGET
+from plotroom.core.trains import TrainLimits
 from plotroom.core.trigger_actions import DeliveryRoute
 from plotroom.ports.search import EmbeddingModel
 from plotroom.ports.secrets import ONE_PASSWORD_SCHEME, reference_scheme
@@ -124,6 +125,7 @@ class GitHubConfig:
     ghes_origin: str | None = None
     conflict_mirror: Path | None = None
     claim_quiet_seconds: int | None = None
+    train_limits: TrainLimits | None = None
 
     def __post_init__(self) -> None:
         if self.ghes_origin is not None:
@@ -765,6 +767,16 @@ def _github_projects(
             )
             if quiet > 86400 * 999999999:
                 raise ConfigError(f"{label}.claim_quiet_seconds is too large")
+        limits = None
+        if "train_max_size" in settings or "train_max_depth" in settings:
+            try:
+                limits = TrainLimits(
+                    settings.get("train_max_size", 0), settings.get("train_max_depth", 0)
+                )
+            except ValueError as exc:
+                raise ConfigError(
+                    f"{label}.train_max_size and train_max_depth must both be positive integers"
+                ) from exc
         configured[project_id] = GitHubConfig(
             repository,
             token_file,
@@ -782,6 +794,7 @@ def _github_projects(
             if "conflict_mirror" in settings
             else None,
             quiet,
+            limits,
         )
     return configured
 

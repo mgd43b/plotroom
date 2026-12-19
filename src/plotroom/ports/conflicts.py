@@ -26,7 +26,7 @@ class Candidate:
 @dataclass(frozen=True)
 class Comparison:
     pr: int
-    peer: int  # positive PR number, 0 for default, -1 for the queue
+    peer: int  # positive PR number, 0 for default, negative for queue candidates
     head: str
     other: str
     context: str = ""

@@ -29,6 +29,7 @@ from plotroom.core.kodus_review import (
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_OBSERVED, MERGE_READY, MERGE_STAGED
 from plotroom.core.merge_gate import GateSnapshot
+from plotroom.core.trains import TrainLimits, TrainMember, TrainPins, TrainResult
 from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.github_write import BranchUpdateReceipt, FixtureMergeEvidence
 from test_branch_updates import BASE, HEAD, NEXT, POLICY, REPO, TIP, FixtureWrite, observe
@@ -82,6 +83,7 @@ async def runtime_for(
     fixture: MergeFixture | None,
     *,
     on: bool,
+    train_limits: TrainLimits | None = None,
     kodus_review: KodusReviewPolicy | None = None,
 ) -> tuple[SqliteStore, Ledger, ProjectRuntime]:
     store = SqliteStore("demo", directory)
@@ -95,6 +97,7 @@ async def runtime_for(
             POLICY, controller_merges=on, merge_method="squash", kodus_review=kodus_review
         ),
         live_merge_controller=True,
+        train_limits=train_limits,
         fixture_merge_enabled=fixture is not None,
     )
     ledger.start()
@@ -576,6 +579,29 @@ async def test_kodus_gate_rechecks_evidence_and_pins_before_fixture_execution(
         assert not fixture.merge_calls
         assert await runtime.run_one_action()
         assert fixture.merge_calls == [(HEAD, TIP, "squash", "fixture-revision")]
+    finally:
+        await ledger.stop()
+        await store.close()
+
+
+async def test_staged_single_merge_cannot_dispatch_after_train_reservation(tmp_path: Path) -> None:
+    fixture = MergeFixture()
+    store, ledger, runtime = await runtime_for(
+        tmp_path, FixedClock(), fixture, on=True, train_limits=TrainLimits(1, 1)
+    )
+    try:
+        await observe(ledger, overlap=False)
+        fixture.snapshot = await store.read_merge_gate(REPO, 7)
+        assert await ledger.pending_actions(after=0, skip_branch_updates=False)
+        pins = TrainPins(TIP, MERGED, (TrainMember(7, HEAD),))
+        await ledger.train_submit("clerk", pins)
+        assert await runtime.run_one_action()
+        await ledger.train_result("clerk", pins, TrainResult("fixture", True))
+        assert (await ledger.train_gate("clerk", pins)).verdict == "MERGE"
+        await ledger.refresh_merge_controller()
+        assert not await runtime.run_one_action()
+        assert fixture.reads == 0
+        assert fixture.merge_calls == []
     finally:
         await ledger.stop()
         await store.close()

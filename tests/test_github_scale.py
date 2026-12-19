@@ -31,6 +31,7 @@ from plotroom.core.catalog import build_catalog
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_gate import GatePolicy, GateSnapshot
 from plotroom.core.snapshot import render_snapshot
+from plotroom.core.trains import TrainLimits
 from test_github_ghes import ORIGIN, REST, settings
 from test_github_webhooks import SECRET, Clock, Delivery, pull_event, receiver_for, sign
 from test_kodus_review import APP, check
@@ -272,7 +273,12 @@ class Rig:
 
 @asynccontextmanager
 async def rig(
-    directory: Path, host: Host, *, scale: bool = True, kodus: bool = False
+    directory: Path,
+    host: Host,
+    *,
+    scale: bool = True,
+    kodus: bool = False,
+    train_limits: TrainLimits | None = None,
 ) -> AsyncGenerator[Rig]:
     clock = host.clock
     host.cloud = not scale
@@ -292,6 +298,7 @@ async def rig(
         clock,
         github_repository=REPO,
         merge_gate_policy=policy,
+        train_limits=train_limits,
         live_merge_controller=True,
     )
     ledger.start()

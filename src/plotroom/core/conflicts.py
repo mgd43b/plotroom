@@ -30,7 +30,7 @@ class Inputs:
     pulls: dict[int, PullRequest]
     branch: str
     tip: str
-    candidate: Candidate | None
+    candidates: dict[int, Candidate]
 
     @classmethod
     async def read(cls, reader: ConflictReader, repo: str) -> Inputs:
@@ -45,7 +45,7 @@ class Inputs:
         ):
             branch = tip = ""
         pulls = {p.number: p for p in await reader.open_pulls(repo)}
-        return cls(pulls, branch, tip, await reader.conflict_candidate(repo))
+        return cls(pulls, branch, tip, await reader.conflict_candidates(repo))
 
     def eligible(self, candidate: Candidate) -> bool:
         return (
@@ -60,20 +60,18 @@ class Inputs:
             )
         )
 
-    @property
-    def queue(self) -> str:
-        c = self.candidate
-        return json.dumps([self.branch, c.tip, c.sha, c.members]) if c else ""
+    def queue_pin(self, c: Candidate) -> str:
+        return json.dumps([self.branch, c.tip, c.sha, c.members])
 
     def pin(self, pr: int, peer: int) -> Comparison | None:
         pull = self.pulls.get(pr)
         if pull is None:
             return None
-        if peer == -1:
-            c = self.candidate
+        if peer < 0:
+            c = self.candidates.get(peer)
             if not c or pr in dict(c.members):
                 return None
-            return Comparison(pr, peer, pull.head_sha, c.sha, self.queue)
+            return Comparison(pr, peer, pull.head_sha, c.sha, self.queue_pin(c))
         if peer == 0:
             return Comparison(pr, peer, pull.head_sha, self.tip, self.branch)
         other = self.pulls.get(peer)
@@ -82,7 +80,7 @@ class Inputs:
         return Comparison(pr, peer, pull.head_sha, other.head_sha)
 
     def render(self, pr: int, peer: int) -> dict[str, Any]:
-        if peer == -1 and (c := self.candidate):
+        if peer < 0 and (c := self.candidates.get(peer)):
             members = [n for n, _ in c.members]
             return {"prs": [pr, *members], "candidate": c.sha, "members": members}
         if peer > 0:
@@ -96,8 +94,7 @@ async def conflict_page(reader: ConflictReader, repo: str, pr: int, offset: int)
     if pr in view.pulls:
         cache = await reader.conflict_cache(repo, pr)
         peers = [0, *(n for n in view.pulls if n != pr)]
-        if view.pin(pr, -1):
-            peers.append(-1)
+        peers.extend(peer for peer in view.candidates if view.pin(pr, peer))
         for peer in peers:
             key = (peer, pr) if 0 < peer < pr else (pr, peer)
             rows.append({**view.render(pr, peer), "result": cache.get(key, "unknown")})
@@ -110,10 +107,12 @@ async def reconcile(uow: UnitOfWork, repo: str, *, prune: bool = True) -> None:
     tx = uow.conflicts
     view = await Inputs.read(tx, repo)
     if prune:
-        if view.candidate and not view.eligible(view.candidate):
-            await tx.set_candidate(repo, None)
-            view = replace(view, candidate=None)
-        await tx.prune_conflicts(repo, view.branch, view.tip, view.queue)
+        valid = {key: c for key, c in view.candidates.items() if view.eligible(c)}
+        if valid != view.candidates:
+            await tx.set_candidates(repo, valid)
+            view = replace(view, candidates=valid)
+        queue = json.dumps([view.queue_pin(c) for c in valid.values()])
+        await tx.prune_conflicts(repo, view.branch, view.tip, queue)
     lanes = await uow.active_lanes()
     owners = {pr: owning_lane(pull, lanes) for pr, pull in view.pulls.items()}
     if prune:
@@ -152,8 +151,8 @@ async def reconcile(uow: UnitOfWork, repo: str, *, prune: bool = True) -> None:
                 affected[key].add(peer)
                 if pr > peer and owners[peer] == lane:
                     continue  # Count a pair once per audience.
-            elif peer == -1 and view.candidate:
-                affected[key].update(n for n, _ in view.candidate.members)
+            elif peer < 0:
+                affected[key].update(n for n, _ in view.candidates[peer].members)
             context["total"] += 1
             if len(context["comparisons"]) < PAGE:
                 context["comparisons"].append(
@@ -179,7 +178,9 @@ async def set_candidate(
 ) -> None:
     if candidate and not (await Inputs.read(uow.conflicts, repo)).eligible(candidate):
         raise ValueError("candidate must pin the current tip and distinct open PR heads")
-    await uow.conflicts.set_candidate(repo, candidate, withdraw=withdraw)
+    await uow.conflicts.set_candidates(
+        repo, {-1: candidate} if candidate else {}, withdraw=withdraw
+    )
     await reconcile(uow, repo)
 
 
@@ -233,7 +234,7 @@ class ConflictMonitor:
         keys = list(
             chain(
                 ((n, 0) for n in view.pulls),
-                ((n, -1) for n in view.pulls if view.candidate),
+                ((n, peer) for peer in view.candidates for n in view.pulls),
                 combinations(view.pulls, 2),
             )
         )

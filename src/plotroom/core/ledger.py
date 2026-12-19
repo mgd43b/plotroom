@@ -7,7 +7,7 @@ import copy
 import math
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from fnmatch import fnmatchcase
 from functools import partial
@@ -47,6 +47,7 @@ from plotroom.core.github import (
     apply_pull_poll,
     apply_pull_read,
     save_pull_backfill,
+    valid_git_sha,
 )
 from plotroom.core.github_projection import GitHubResource
 from plotroom.core.intake import record_claude
@@ -58,7 +59,11 @@ from plotroom.core.lanes import (
     settlement_candidates,
 )
 from plotroom.core.main_red import JOB_LOGS
-from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
+from plotroom.core.merge_controller import (
+    ACTIVE_MERGE_ITEMS,
+    MERGE_READY,
+    reconcile_merge_controller,
+)
 from plotroom.core.merge_gate import (
     MAIN_CI_READ_EXPIRED,
     AdvisedGateVerdict,
@@ -75,6 +80,16 @@ from plotroom.core.roles import OBSERVER, OwnershipView, board_read_role, role_f
 from plotroom.core.run_reports import validate_identity
 from plotroom.core.search import SemanticSearch
 from plotroom.core.search_sources import PRIVATE_KINDS, SEARCH_KINDS
+from plotroom.core.trains import (
+    FixtureTrainQueue,
+    Train,
+    TrainLimits,
+    TrainPins,
+    TrainQueue,
+    TrainResult,
+    TrainVerdict,
+    authorize_train,
+)
 from plotroom.core.triggers import trigger_snapshot_is_too_deep
 from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.core.watchers import Watchers
@@ -137,6 +152,7 @@ class Ledger:
         wait_cap: int = 240,
         github_repository: str | None = None,
         conflict_checker: ConflictChecker | None = None,
+        train_limits: TrainLimits | None = None,
         claim_policy: ClaimPolicy | None = None,
         merge_gate_policy: GatePolicy | None = None,
         github_tree_path: str | None = None,
@@ -172,6 +188,12 @@ class Ledger:
         self.read_claim_branches: (
             Callable[[list[str]], Awaitable[list[BranchObservation]]] | None
         ) = None
+        if train_limits and (not github_repository or not isinstance(store, ConflictStore)):
+            raise TypeError("train tracking requires a GitHub project with a gate reader")
+        self.train_limits = train_limits
+        self._train_reader: ConflictStore | None = (
+            store if train_limits and isinstance(store, ConflictStore) else None
+        )
         self._conflicts = None
         if github_repository and conflict_checker:
             if not isinstance(store, ConflictStore):
@@ -315,8 +337,94 @@ class Ledger:
 
             await self.run("system", clear)
 
+    def _train_queue(self, uow: UnitOfWork) -> TrainQueue:
+        if not self.train_limits or not self.github_repository:
+            raise LedgerError("unavailable", "train tracking is disabled")
+        return TrainQueue(
+            uow,
+            uow.trains,
+            self.github_repository,
+            self.train_limits,
+            self._catalog.delivery_routes,
+        )
+
+    async def train_submit(self, role: str, pins: TrainPins) -> Train:
+        authorize_train(role)
+        return await self.run("system", lambda uow: self._train_queue(uow).submit(role, pins))
+
+    async def train_result(self, role: str, pins: TrainPins, result: TrainResult) -> Train:
+        authorize_train(role)
+        return await self.run(
+            "system", lambda uow: self._train_queue(uow).record(role, pins, result)
+        )
+
+    async def train_status(
+        self, role: str, offset: int = 0, candidate_sha: str | None = None
+    ) -> dict[str, Any]:
+        authorize_train(role)
+        if not 0 <= offset <= 2**63 - 1:
+            raise LedgerError("invalid", "offset must be nonnegative")
+
+        async def read(uow: UnitOfWork) -> dict[str, Any]:
+            queue = self._train_queue(uow)
+            if candidate_sha is not None:
+                if offset or not valid_git_sha(candidate_sha):
+                    raise LedgerError("invalid", "provide one candidate SHA without an offset")
+                train = await queue.store.get(queue.repo, candidate_sha)
+                if train is None:
+                    raise LedgerError("not_found", "unknown candidate SHA")
+                return asdict(train)
+            active = await queue.store.active(queue.repo)
+            waiting = await queue.store.waiting(queue.repo)
+            return {
+                "active": [t.pins.candidate_sha for t in active[offset : offset + 32]],
+                "waiting": list(waiting[offset : offset + 32]),
+                "next_offset": offset + 32
+                if max(len(active), len(waiting)) > offset + 32
+                else None,
+            }
+
+        return await self.run("system", read)
+
+    async def train_gate(
+        self, role: str, pins: TrainPins, *, fixture: FixtureTrainQueue | None = None
+    ) -> TrainVerdict:
+        authorize_train(role)
+        confirm = self.confirm_merge_gate
+        confirmed: dict[int, GateSnapshot] = {}
+
+        async def judge(uow: UnitOfWork, *, final: bool) -> TrainVerdict:
+            queue = self._train_queue(uow)
+            verdict = await queue.gate(
+                role,
+                pins,
+                self.merge_gate_policy,
+                availability=self.gate_availability,
+                confirmed=confirmed if final and confirm is not None else None,
+                fixture=fixture if final else None,
+            )
+            if final and verdict.verdict == "MERGE":
+                await queue.verify(pins)
+            return verdict
+
+        if confirm is not None:
+            local = await self.run("system", partial(judge, final=False))
+            if local.verdict != "MERGE":
+                return local
+            # Use the same host-bound, budgeted reader as the single-PR gate.
+            # Never hold the project transaction over a network call.
+            for member in pins.members:
+                snapshot = await self._store.read_merge_gate(self.github_repository, member.pr)
+                fresh = await confirm(snapshot)
+                if fresh is None:
+                    break
+                confirmed[member.pr] = fresh
+        return await self.run("system", partial(judge, final=True))
+
     async def set_conflict_candidate(self, candidate: Candidate | None) -> None:
         """Publish the queue builder's ordered pins, or withdraw its candidate."""
+        if self.train_limits:
+            raise LedgerError("conflict", "the train queue owns conflict candidates")
         if self._conflicts:
             await self.run(
                 "system",
@@ -370,8 +478,16 @@ class Ledger:
             elif RELEASE_PROPOSAL.name in self._catalog.items:
                 for subject in await uow.active_item_subjects(RELEASE_PROPOSAL.name):
                     await uow.clear_item(RELEASE_PROPOSAL.name, subject)
+            if self.train_limits and self.github_repository:
+                uow.trains_changed = True
+                # Tracking may have been disabled during the previous session.
+                # Remove old offers even if the controller defers its first refresh.
+                for offer in await uow.active_items(MERGE_READY):
+                    if await uow.trains.tracked(self.github_repository, offer.context["number"]):
+                        await uow.clear_item(MERGE_READY, offer.subject_ref)
             if self._conflicts:
-                await set_candidate(uow, self._conflicts.repo, None)
+                if not self.train_limits:
+                    await set_candidate(uow, self._conflicts.repo, None)
             else:
                 for subject in await uow.active_item_subjects(WARNING):
                     await uow.clear_item(WARNING, subject)
@@ -661,6 +777,12 @@ class Ledger:
         if self._live_merge_controller:
             await self.run("system", self._mark_all_merge_pulls)
 
+    async def _refresh_trains(self, uow: UnitOfWork) -> None:
+        if uow.trains_changed and uow.train_repository:
+            await self._train_queue(uow).reconcile()
+            if self._conflicts:
+                await uow.publish_train_candidates(uow.train_repository)
+
     async def _refresh_merge_controller(self, uow: UnitOfWork) -> None:
         deferred = self.scale_refreshing or await self._first_walk_deferring(uow)
         if (
@@ -742,8 +864,10 @@ class Ledger:
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
                 claim_policy=self.claim_policy,
                 activity_repository=self.github_repository,
+                train_repository=self.github_repository if self.train_limits else None,
             )
             result = await work(uow)
+            await self._refresh_trains(uow)
             branches = await uow.refresh_claims(self._catalog.workers)
             await uow.refresh_conflicts()
             await uow.refresh_overlaps(
@@ -865,6 +989,7 @@ class Ledger:
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
                 claim_policy=self.claim_policy,
                 activity_repository=self.github_repository,
+                train_repository=self.github_repository if self.train_limits else None,
             )
             recorded = await uow.find_event("core", kind, upstream_id)
             receipt = recorded.fields if recorded is not None else None
@@ -914,6 +1039,7 @@ class Ledger:
             result = await registered.handler(uow, copy.deepcopy(target))
             if not isinstance(result, dict) or not is_json(result):  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise TypeError(f"command {command!r} must return a JSON object")
+            await self._refresh_trains(uow)
             await uow.refresh_conflicts()
             await uow.refresh_overlaps(
                 self.github_repository,
@@ -1449,7 +1575,14 @@ class Ledger:
             raise LedgerError("invalid", "conflict_offset must be nonnegative")
 
         async def current() -> GateSnapshot:
-            if self._conflicts:
+            if self._train_reader:
+                snapshot = await self._train_reader.read_merge_gate(
+                    self.github_repository,
+                    pr,
+                    train_tracking=True,
+                    conflict_offset=conflict_offset if self._conflicts else None,
+                )
+            elif self._conflicts:
                 snapshot = await self._conflicts.store.read_merge_gate(
                     self.github_repository, pr, conflict_offset=conflict_offset
                 )
@@ -1516,6 +1649,7 @@ class Ledger:
         return judge(
             replace(
                 fresh,
+                train_member=latest.train_member,
                 freeze_reason=latest.freeze_reason,
                 lane=latest.lane,
                 earlier_pull=latest.earlier_pull,

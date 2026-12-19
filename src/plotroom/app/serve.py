@@ -436,6 +436,7 @@ class Daemon:
                 authenticate=TokenRegistry(config.data_dir).authenticate,
                 backup=self._backup_project if config.backup_dir is not None else None,
                 bridge_enabled=any(relay.via_bridge for relay in config.switchboards.values()),
+                trains_enabled=any(project.train_limits for project in config.github.values()),
                 unavailable=problem,
                 snapshot_budget=config.snapshot_budget,
                 next_budget=config.next_budget,
@@ -650,6 +651,7 @@ class Daemon:
             wait_cap=self._config.wait_cap,
             github_repository=repository,
             merge_gate_policy=github.merge_gate_policy if github is not None else None,
+            train_limits=github.train_limits if github else None,
             claim_policy=ClaimPolicy(
                 github.repository,
                 timedelta(seconds=github.claim_quiet_seconds),

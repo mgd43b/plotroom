@@ -103,6 +103,7 @@ from plotroom.core.reports import DEPLOY_ARGS, DEPLOY_FIELDS, DEPLOY_STATUS, dep
 from plotroom.core.roles import WriterRule, WriterRules
 from plotroom.core.routing import ACTION_KIND, MISSING_ROUTE, route, route_request
 from plotroom.core.run_reports import RUN_FIELDS, RUN_ID, RUN_STATE, RUN_STATUS, run_report
+from plotroom.core.trains import TRAIN_CHANGED, TRAIN_FIELDS, TRAIN_REVIEW, TRAIN_VERIFIED
 from plotroom.core.trigger_actions import (
     ARCHIVE_ITEM,
     MARK_FIELDS,
@@ -240,6 +241,9 @@ def build_catalog(
         )
     )
     events.register(EventKind(BRANCH_UPDATED, BRANCH_UPDATED_FIELDS, frozenset({"system"})))
+    for kind in (TRAIN_CHANGED, TRAIN_VERIFIED):
+        events.register(EventKind(kind, TRAIN_FIELDS, frozenset({"system"})))
+    catalog.register_item(TRAIN_REVIEW)
     for kind, fields in MERGE_EVENTS.items():
         events.register(EventKind(kind, fields, frozenset({"system"})))
     for item_kind in MERGE_ITEMS:

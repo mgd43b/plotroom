@@ -259,7 +259,7 @@ A changed default tip invalidates comparisons against that tip and its candidate
 PR pairs still use their two heads. At 150 open PRs there are 11,175 pairs and 150 default-tip
 checks, so the first pass gives partial coverage. Git runs outside the ledger writer.
 
-The queue builder can supply one ordered candidate with `Ledger.set_conflict_candidate` using
+With train tracking off, a queue builder can supply one ordered candidate with `Ledger.set_conflict_candidate` using
 a candidate SHA, default tip and ordered PR numbers with head SHAs. It withdraws the candidate
 with `None` and resupplies it on startup. The comparison covers each open PR outside that set.
 [Lane warnings and gate details](tools.md) leave the merge rules, including the path
@@ -272,6 +272,32 @@ a member leaving the open list preserves the link while GitHub supplies the merg
 Migration `0033` adds the comparison cache, candidate input, pending links and landing receipts
 even when the feature is off. Startup backs up an existing ledger in `migration-backups/`
 before upgrading it. Pending links survive restarts and delayed merge commit information.
+
+## Stacked trains
+
+Add both positive integer limits to the project's existing GitHub table to enable
+[train tools](tools.md#gate-a-stacked-train). Leave both out for the usual single-PR gate.
+Keep the [merge gate settings](#local-merge-readiness) for checks and main CI.
+
+```toml
+[projects.demo.github]
+repository = "example/project"
+min_checks = 2
+ci_workflow = "ci.yml"
+train_max_size = 4
+train_max_depth = 3
+```
+
+This allows four PRs per candidate and three levels including the root. The queue builder
+chooses the order and supplies the exact tested commits. Plotroom advises the clerk or
+orchestrator. It never starts CI or writes a live train, even with `controller_merges = true`.
+Only the test fixture simulates an atomic landing. When `conflict_mirror` is set, comparisons
+follow each active candidate including its unlanded ancestors. A failed stack loses its
+warnings without disturbing independent trains.
+
+Migration `0035` follows `0034`. Startup backs up an existing ledger in `migration-backups/`
+before adding train and member tables. Existing PRs start outside trains. Results, queue
+transitions and keyed sends survive restart.
 
 ## Local merge readiness
 
