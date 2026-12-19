@@ -744,7 +744,11 @@ class Daemon:
                 github.repository,
                 credential,
                 PullRequestFetcher(
-                    github.api_url, github.repository, budget, enterprise=enterprise
+                    github.api_url,
+                    github.repository,
+                    budget,
+                    enterprise=enterprise,
+                    scale_mode=github.merge_gate_policy.scale_mode,
                 ),
                 github.poll_seconds,
                 budget,

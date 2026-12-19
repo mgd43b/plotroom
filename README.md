@@ -146,6 +146,11 @@ default_tools_approval_mode = "approve"
   full pass once, so a restart refreshes every open pull request. `snapshot().github.backfill`
   shows the pass while it runs. More in
   [Features and configuration](docs/features.md#local-github-reads).
+- **Large GitHub projects.** Set `scale_mode = true` in the project's GitHub table to
+  revalidate pull request pages and check open PRs in batches. The merge gate then judges each
+  PR on its own evidence. The default still rotates 17 open PRs per poll and refuses merges
+  above that count. See [Polling large repositories](docs/running.md#polling-large-repositories)
+  for request budgets and tradeoffs.
 - **Main CI dispatch.** Set `wait_for_main_tip = true` in the project's GitHub table to wait for
   the configured workflow on the default branch's tip. `main_tip_grace_seconds` sets the dispatch
   wait and defaults to 90 seconds. The gate derives the main CI evidence window from

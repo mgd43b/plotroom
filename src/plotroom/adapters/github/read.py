@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -210,6 +211,11 @@ class GitHubReadClient:
         self.requests = 0  # every request answered, for a pass that bounds what it starts
         self.endpoint = f"{api_url}/repos/{repository}"
 
+    def _measured_query(self, query: str) -> str:
+        if self.budget is not None and self.budget.scale_mode:
+            return query.replace("{\n", "{\n  rateLimit { cost }\n", 1)
+        return query
+
     async def _read(
         self,
         client: httpx.AsyncClient,
@@ -226,7 +232,7 @@ class GitHubReadClient:
         scope = ""
         if self.capabilities:
             if query is not None:
-                scope = str(query["variables"]["number"])
+                scope = str(query["variables"].get("number", ""))
                 if url != self.graphql_url:
                     raise GitHubUnavailable("Untrusted GitHub GraphQL destination")
             else:
@@ -247,19 +253,32 @@ class GitHubReadClient:
         }
         if etag is not None:
             headers["If-None-Match"] = etag
-        if self.budget is not None:
-            self.budget.admit()
-        async with client.stream(
-            "GET" if query is None else "POST",
-            url,
-            params=params,
-            json=query,
-            headers=headers,
-            follow_redirects=False,
-        ) as response:
-            self.requests += 1
-            if self.budget is not None:
-                self.budget.observe(response)  # a 304 still says how much is left
+        budget = self.budget
+        # All readers of the same project see the preceding REST response's balance
+        # before they ask for admission. Streaming the bounded body needs no lock.
+        async with AsyncExitStack() as stack:
+            lock = (
+                budget.rest_lock
+                if budget and budget.scale_mode and query is None
+                else nullcontext()
+            )
+            async with lock:
+                if budget and budget.unguarded_stop():
+                    raise GitHubUnavailable("GitHub rate floor reached")
+                spend = budget.start(graphql=query is not None) if budget else None
+                response = await stack.enter_async_context(
+                    client.stream(
+                        "GET" if query is None else "POST",
+                        url,
+                        params=params,
+                        json=query,
+                        headers=headers,
+                        follow_redirects=False,
+                    )
+                )
+                self.requests += 1
+                if budget:
+                    budget.observe(response, spend, graphql=query is not None)
             if self.capabilities:
                 self.capabilities.observe(
                     operation, response, graphql=query is not None, scope=scope
@@ -295,6 +314,8 @@ class GitHubReadClient:
                 raise GitHubHTTPError(response.status_code, path)
             try:
                 result = json.loads(body)
+                if query is not None and spend is not None:
+                    spend.graphql_cost(result)
                 if self.capabilities and query is not None:
                     self._graphql_capabilities(operation, result, response, scope)
                 return result, response
@@ -318,10 +339,15 @@ class GitHubReadClient:
             if any(_authorization_failure(error) for error in errors):
                 self.capabilities.failure(operation, "authentication", scope)
                 raise GitHubRefused(403, "/api/graphql")
+            if operation == "GraphQL scale pulls":
+                self.capabilities.failure(operation, "GraphQL field unavailable", scope)
+                return  # the batch reader checks the path and drops affected aliases
             self.capabilities.failure(operation, "GraphQL field unavailable", scope)
             raise GitHubReplyError(f"{operation} field unavailable")
         try:
             repository = obj(obj(document["data"])["repository"])
+            if operation == "GraphQL scale pulls":
+                return  # each aliased result is validated independently by the batch reader
             pull = obj(repository["pullRequest"])
             if operation == "GraphQL merge record":
                 if not {"mergeCommit", "mergedBy", "autoMergeTimeline"} <= pull.keys():
@@ -577,7 +603,7 @@ class GitHubReadClient:
             self.graphql_url,
             operation="GraphQL merge record",
             query={
-                "query": PULL_MERGE_SHA_QUERY,
+                "query": self._measured_query(PULL_MERGE_SHA_QUERY),
                 "variables": {"owner": owner, "name": name, "number": number(pull.number)},
             },
         )
@@ -633,6 +659,52 @@ class GitHubReadClient:
         oid = _merge_oid(detail["merge_commit_sha"])
         return MergeRecord(oid, merged_at, merged_by, armed, armed_by, armed_at)
 
+    async def pull_summaries(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        numbers: tuple[int, ...],
+        *,
+        kodus: bool = False,
+    ) -> Row:
+        """Read a bounded set of explicitly named PRs without relying on list ordering."""
+        owner, name = self.repository.split("/")
+        aliases = " ".join(f"p{n}: pullRequest(number: {n}) {{ ...ScalePull }}" for n in numbers)
+        result, response = await self._read(
+            client,
+            token,
+            self.graphql_url,
+            operation="GraphQL scale pulls",
+            query={
+                "query": SCALE_QUERY.replace("PULLS", aliases).replace(
+                    "# KODUS", KODUS_MATCHES if kodus else ""
+                ),
+                "variables": {"owner": owner, "name": name},
+            },
+        )
+        document = obj(result)
+        failed: set[str] = set()
+        errors = rows(document.get("errors", []))
+        if errors and (
+            response.headers.get("X-RateLimit-Remaining") == "0"
+            or any(
+                error.get("type") == "RATE_LIMITED"
+                or "rate limit" in str(error.get("message", "")).lower()
+                for error in errors
+            )
+        ):
+            raise GitHubRateLimited(response.headers)
+        for error in errors:
+            match error.get("path"):
+                case ["repository", str(alias), *_] if alias in {f"p{n}" for n in numbers}:
+                    failed.add(alias)
+                case _:
+                    raise GitHubReplyError("GitHub pull summaries unavailable")
+        repository = obj(obj(document["data"])["repository"])
+        if string(repository["nameWithOwner"]).lower() != self.repository.lower():
+            raise GitHubReplyError("GitHub returned a different repository")
+        return {key: value for key, value in repository.items() if key not in failed}
+
     async def review_threads(
         self,
         client: httpx.AsyncClient,
@@ -656,7 +728,9 @@ class GitHubReadClient:
                 if cadence is None
                 else "GraphQL cadence threads",
                 query={
-                    "query": REVIEW_THREADS_QUERY if cadence is None else CADENCE_THREADS_QUERY,
+                    "query": self._measured_query(
+                        REVIEW_THREADS_QUERY if cadence is None else CADENCE_THREADS_QUERY
+                    ),
                     "variables": {"owner": owner, "name": name, "number": pull, "after": cursor},
                 },
             )
@@ -782,5 +856,62 @@ query PullCadenceThreads($owner: String!, $name: String!, $number: Int!, $after:
       }
     }
   }
+}
+"""
+
+
+SCALE_QUERY = """
+query ScalePulls($owner: String!, $name: String!) {
+  rateLimit { cost }
+  repository(owner: $owner, name: $name) { nameWithOwner PULLS }
+}
+fragment ScalePull on PullRequest {
+  number state isDraft updatedAt body
+  headRefName headRefOid headRepository { nameWithOwner } baseRefName baseRefOid
+  labels(first: 100) { totalCount pageInfo { hasNextPage } nodes { id name } }
+  timelineItems(first: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
+    totalCount pageInfo { hasNextPage }
+    nodes {
+      __typename
+      ... on LabeledEvent { id actor { __typename login } label { name } }
+      ... on UnlabeledEvent { id actor { __typename login } label { name } }
+    }
+  }
+  reviews(first: 100) {
+    totalCount pageInfo { hasNextPage }
+    nodes { id state updatedAt author { __typename login } submittedAt commit { oid } }
+  }
+  reviewThreads(first: 100) {
+    totalCount pageInfo { hasNextPage } nodes { id isResolved path line }
+  }
+  commits(last: 1) {
+    nodes {
+      commit {
+        oid
+        status { contexts { id context state creator {
+          ... on User { databaseId } ... on Bot { databaseId }
+        } createdAt } }
+        checkSuites(first: 10) {
+          totalCount pageInfo { hasNextPage }
+          nodes {
+            id app { databaseId slug }
+            # KODUS
+            checkRuns(first: 100, filterBy: {checkType: ALL}) {
+              totalCount pageInfo { hasNextPage }
+              nodes { id name status conclusion startedAt completedAt summary }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+KODUS_MATCHES = """
+matchingPullRequests(first: 10) {
+  totalCount pageInfo { hasNextPage }
+  nodes { id number headRefOid databaseId repository { databaseId } headRepository { databaseId } }
 }
 """

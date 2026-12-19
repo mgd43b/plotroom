@@ -8,7 +8,7 @@ import math
 import re
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -21,6 +21,8 @@ from plotroom._secret_file import read_secret_file
 from plotroom.adapters.github.budget import (
     CYCLE,
     RateBudget,
+    ScaleAllowance,
+    ScaleDeferred,
     enter_hold,
     hold_until,
     merge_verdict_live,
@@ -298,6 +300,14 @@ class PullPage:
     crossed: bool  # a row older than the ``crossing`` mark was read
 
 
+@dataclass(frozen=True)
+class _ListPage:
+    rows: tuple[ObservedPull, ...]
+    more: bool  # explicit next link only
+    total: int | None
+    etag: str | None
+
+
 class PullRequestFetcher:
     """Fetch one resource. Pagination stays on the configured repository endpoint."""
 
@@ -308,11 +318,18 @@ class PullRequestFetcher:
         budget: RateBudget | None = None,
         *,
         enterprise: GitHubEnterprise | None = None,
+        scale_mode: bool = False,
     ) -> None:
+        self._scale_mode = scale_mode
+        # The fetcher belongs to one project, origin and repo, with fixed query and API version.
+        self._pages: dict[int, _ListPage] = {}
         self._enterprise = enterprise
         check_read_base(api_url, enterprise)
         self._endpoint = httpx.URL(f"{api_url}/repos/{repository}/pulls")
         self._budget = budget
+
+    def reset_validators(self) -> None:
+        self._pages.clear()
 
     async def fetch(
         self, client: httpx.AsyncClient, token: str, floor: str | None
@@ -335,78 +352,137 @@ class PullRequestFetcher:
     ) -> AsyncIterator[PullPage]:
         """Yield each page as it is read. Rows older than ``floor`` end the walk and are dropped;
         ``crossing`` only marks the first page that reaches rows older than it."""
-        query = {"state": "all", "sort": "updated", "direction": "desc", "per_page": "100"}
         page = 1
+        prior: _ListPage | None = None
+        seen: set[int] = set()
+        last = None
         while True:
-            if self._budget is not None:
-                self._budget.admit()
+            current = await self._read_page(client, token, page)
+            if self._scale_mode:
+                if prior is not None:
+                    confirmed = await self._read_page(client, token, page - 1)
+                    if confirmed.rows != prior.rows or (
+                        confirmed.total is not None
+                        and (confirmed.total < page or last not in (None, confirmed.total))
+                    ):
+                        raise GitHubUnavailable("GitHub pull list changed between pages")
+                    if confirmed.total is not None:
+                        last = confirmed.total
+                if current.total is not None:
+                    if last is not None and last != current.total:
+                        raise GitHubUnavailable("GitHub pull list changed length")
+                    last = current.total
+                if (
+                    last is not None
+                    and (
+                        page > last
+                        or (current.more and page >= last)
+                        or (page < last and len(current.rows) < 100)
+                        or (page > 1 and not current.rows)
+                    )
+                ) or (prior is not None and prior.more and not current.rows):
+                    raise GitHubUnavailable("GitHub returned an incomplete pull list")
+                prior = current
+            pulls: dict[int, ObservedPull] = {}
+            reached_floor = crossed = False
+            for observed in current.rows:
+                if self._scale_mode:
+                    if observed.number in seen:
+                        raise GitHubUnavailable("GitHub returned duplicate pull requests")
+                    seen.add(observed.number)
+                if crossing is not None and observed.updated_at < crossing:
+                    crossed = True
+                if floor is not None and observed.updated_at < floor:
+                    reached_floor = True
+                    continue
+                previous = pulls.get(observed.number)
+                if previous is None or previous.updated_at < observed.updated_at:
+                    pulls[observed.number] = observed
+            # A full page with no Link can be terminal or require a probe. Only
+            # navigation from this walk (including earlier pages) settles that.
+            probe = self._scale_mode and len(current.rows) == 100 and last != page
+            final = not (current.more or probe) or reached_floor
+            yield PullPage(tuple(pulls.values()), page, current.total, final, crossed)
+            if final:
+                return
+            page += 1
+
+    async def _read_page(self, client: httpx.AsyncClient, token: str, page: int) -> _ListPage:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": API_VERSION,
+        }
+        cached = self._pages.get(page)
+        if cached and cached.etag:
+            headers["If-None-Match"] = cached.etag
+        budget = self._budget
+        async with budget.rest_lock if budget and budget.scale_mode else nullcontext():
+            if budget and budget.unguarded_stop():
+                raise GitHubUnavailable("GitHub rate floor reached")
+            spend = self._budget.start() if self._budget else None
             response = await client.get(
                 self._endpoint,
                 follow_redirects=False,
-                params={**query, "page": str(page)},
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": API_VERSION,
+                params={
+                    "state": "all",
+                    "sort": "updated",
+                    "direction": "desc",
+                    "per_page": "100",
+                    "page": str(page),
                 },
+                headers=headers,
             )
-            if self._budget is not None:
-                self._budget.observe(response)
+            if self._budget:
+                self._budget.observe(response, spend)
+        if self._enterprise:
+            self._enterprise.observe("pull list", response)
+        if is_rate_limited(response):
             if self._enterprise:
-                self._enterprise.observe("pull list", response)
-            if is_rate_limited(response):
-                if self._enterprise:
-                    self._enterprise.failure("pull list", "rate limit")
-                raise GitHubRateLimited(response.headers)
-            if self._enterprise and response.status_code == 404:
-                raise GitHubUnavailable("GitHub pull list endpoint unavailable")
-            if response.status_code in (401, 403, 404):
-                raise GitHubUnavailable("GitHub denied access to the configured repository")
+                self._enterprise.failure("pull list", "rate limit")
+            raise GitHubRateLimited(response.headers)
+        if self._enterprise and response.status_code == 404:
+            raise GitHubUnavailable("GitHub pull list endpoint unavailable")
+        if response.status_code in (401, 403, 404):
+            raise GitHubUnavailable("GitHub denied access to the configured repository")
+        if response.status_code == 304 and cached and cached.etag:
+            if response.headers.get("ETag", cached.etag) != cached.etag:
+                self._pages.pop(page)
+                raise GitHubUnavailable("GitHub returned a conflicting pull list validator")
+            # A 304 covers the representation, not navigation. A full last page may
+            # now have a successor, so probe it even when the prior Link said otherwise.
+            records = cached.rows
+        else:
+            self._pages.pop(page, None)
             if response.status_code != 200:
                 raise GitHubUnavailable(
                     f"GitHub pull request poll returned HTTP {response.status_code}"
                 )
-            pulls: dict[int, ObservedPull] = {}
-            reached_floor = crossed = False
             try:
-                rows: Any = response.json()
-                if not isinstance(rows, list):
-                    raise ValueError("expected a list of pull requests")
-                for row in cast("list[Any]", rows):
-                    observed = parse_pull(row)
-                    if crossing is not None and observed.updated_at < crossing:
-                        crossed = True
-                    if floor is not None and observed.updated_at < floor:
-                        reached_floor = True
-                        continue
-                    previous = pulls.get(observed.number)
-                    if previous is None or previous.updated_at < observed.updated_at:
-                        pulls[observed.number] = observed
-            except ValueError, OverflowError:
+                data: Any = response.json()
+                if not isinstance(data, list):
+                    raise ValueError
+                records = tuple(parse_pull(row) for row in cast("list[Any]", data))
+            except ValueError, OverflowError, RecursionError:
                 raise GitHubUnavailable(
                     "GitHub returned an invalid pull request response"
                 ) from None
-            link = response.links.get("next")
-            final = link is None or reached_floor
-            next_page = page + 1
-            if not final:
-                assert link is not None
-                # GitHub can use its numeric repository route in Link. Only the page number
-                # is needed, so every authenticated request stays on the configured endpoint.
-                try:
-                    next_page = int(httpx.URL(link["url"]).params["page"])
-                except KeyError, ValueError, httpx.InvalidURL:
-                    raise GitHubUnavailable(
-                        "GitHub returned invalid pull request pagination"
-                    ) from None
-                if next_page != page + 1:
-                    raise GitHubUnavailable("GitHub returned invalid pull request pagination")
-            yield PullPage(
-                tuple(pulls.values()), page, _page_of(response.links.get("last")), final, crossed
-            )
-            if final:
-                return
-            page = next_page
+        links = response.links
+        more = "next" in links
+        total = _page_of(links.get("last"))
+        if more and _page_of(links["next"]) != page + 1:
+            raise GitHubUnavailable("GitHub returned invalid pull request pagination")
+        if self._scale_mode and (
+            len(records) > 100
+            or (more and len(records) != 100)
+            or ("last" in links and (total is None or total < page or (total > page) != more))
+        ):
+            raise GitHubUnavailable("GitHub returned incomplete pull request pagination")
+        etag = response.headers.get("ETag")
+        result = _ListPage(records, more, total, etag)
+        if self._scale_mode and etag and re.fullmatch(r'(?:W/)?"[!#-~]*"', etag):
+            self._pages[page] = result
+        return result
 
 
 def _page_of(link: Mapping[str, str] | None) -> int | None:
@@ -432,6 +508,8 @@ class GitHubPoller:
         wake: WakeQueue | None = None,
     ) -> None:
         self._budget = budget
+        if budget is not None:
+            budget.scale_mode = ledger.merge_gate_policy.scale_mode
         self._wake = wake  # webhook hints, read between scheduled cycles
         self._optional_deferred = False  # whether the log said optional reads are being deferred
         self._ledger = ledger
@@ -466,7 +544,8 @@ class GitHubPoller:
         held = await self._held_until()
         baseline = await self._ledger.fetch_cursor(self._repo, PULL_REQUESTS)
         cold = baseline is None or not baseline.watermark
-        if held is not None and (cold or not await self._keeps_verdict_fresh()):
+        restart = self._ledger.merge_gate_policy.scale_mode and not self._reconciled
+        if held is not None and (cold or restart or not await self._keeps_verdict_fresh()):
             # Under the floor: the board and the gate go on serving the last state, which the gate
             # refuses once it is older than its window. Not an error: GitHub is not unavailable.
             if self._ledger.waiting_for_github() and await self._ledger.fetch_cursor(
@@ -489,9 +568,22 @@ class GitHubPoller:
             and baseline.watermark
             and baseline.generation % RECONCILE_EVERY
             and self._reconciled
+            and not self._ledger.scale_reconcile_due
         )
         if held is not None and baseline is not None and baseline.watermark:
             full = False  # a hold reads only what a verdict needs, and a full walk is many pages
+        if full and self._ledger.merge_gate_policy.scale_mode:
+            self._fetcher.reset_validators()
+        if self._budget is not None and self._budget.scale_mode:
+            allowance = ScaleAllowance(self._budget, held is not None)
+            with self._budget.admitting(allowance):
+                try:
+                    if not full:
+                        return await self._poll_incremental(client, baseline, mark, retry)
+                    return await self._walk(client, baseline, mark, retry)
+                except ScaleDeferred:
+                    await self._ledger.clear_github_pull_backfill(self._repo)
+                    return False
         if not full:
             return await self._poll_incremental(client, baseline, mark, retry)
         return await self._walk(client, baseline, mark, retry)
@@ -512,18 +604,28 @@ class GitHubPoller:
         budget = self._budget
         if budget is None:
             return
+        report = budget.report()
+        scale = self._ledger.merge_gate_policy.scale_mode
+        if scale:
+            if budget.progress is None:
+                # A saved hold, failed walk or early cooldown skipped the detail pass.
+                pulls = await self._ledger.run("system", lambda uow: uow.open_pulls(self._repo))
+                budget.progress = 0, len(pulls)
+                report = budget.report()
+            self._ledger.github_poll = report
         spent = budget.take_spend()
         cycle = spent.pop(CYCLE, 0)
-        if cycle or spent:
+        if cycle or spent or "deferred" in report:
             # Reads that do not follow poll_seconds (a merge-gate confirm, a head lookup, the
             # ticket tree) are told apart, so an owner knows whether to change the interval.
             on_demand = ", ".join(f"{name} {count}" for name, count in sorted(spent.items()))
             log.info(
-                "GitHub poll cycle made %d requests%s; last X-RateLimit-Remaining seen: %s of %s",
+                "GitHub poll cycle made %d requests%s; last X-RateLimit-Remaining seen: %s of %s%s",
                 cycle,
                 f", on demand since the last cycle: {on_demand}" if on_demand else "",
                 budget.remaining if budget.remaining is not None else "unknown",
                 budget.limit if budget.limit is not None else "unknown",
+                f". Spend {report}" if scale else "",
                 extra={"project": self._ledger.project_id},
             )
         if budget.holding():
@@ -622,6 +724,7 @@ class GitHubPoller:
                 if page.final:
                     self._retry_at = None
                     self._reconciled = True
+                    self._ledger.scale_reconcile_due = False
                     self._walk_finished()
                     return True
                 if self._budget is not None and self._budget.holding():
@@ -647,6 +750,8 @@ class GitHubPoller:
             )
             if self._budget is not None:
                 self._budget.note_cooldown(self._retry_at)
+        elif self._ledger.merge_gate_policy.scale_mode:
+            self._ledger.scale_reconcile_due = True
         reason = str(exc) if isinstance(exc, GitHubUnavailable) else "GitHub request failed"
         if self._ledger.github_error != reason:
             log.warning(reason, extra={"project": self._ledger.project_id})

@@ -384,6 +384,55 @@ the user's other tools. The floor applies to an App's limit as well, as a share 
 GraphQL reads (review threads and merge records) count in a separate bucket that the floor does not
 watch.
 
+## Polling large repositories
+
+To opt in on GitHub.com or a configured GitHub Enterprise Server, add the setting to the
+project's existing GitHub table.
+
+```toml
+[projects.example.github]
+repository = "owner/repository"
+scale_mode = true
+```
+
+By default, Plotroom rotates 17 open PRs per poll and the merge gate refuses above that count.
+Scale mode keeps the same poll interval, floor, reserve and periodic reconciliation. Every
+restart and periodic full walk start without cached pages. A batch that contradicts
+the listed head also forces a new walk. Page validators live only in memory for that project and host.
+[GitHub's conditional GET](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)
+confirms only the requested [pull list page](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests).
+Separate GraphQL batches check heads, bases,
+checks, commit statuses, reviews, threads and labels even when no list row changed. A webhook
+is optional. Each PR needs complete, current evidence to pass, and a pinned gate still reads
+GitHub live.
+
+The tradeoff is a larger first poll and regular GraphQL use. The server must support the
+summary fields. An incomplete batch or a changed revision defers the affected PRs for another
+poll. Each summary covers up to 10 check suites, 100 runs per suite and 100 entries per
+review, thread, label or label event list. A PR beyond these bounds cannot pass while its
+summary is incomplete. Kodus cadence skips, reviews without a direct PR association and
+pending JUnit reads can require additional individual reads. New base commits may invalidate many comparisons at once.
+
+The fixture in `tests/test_github_scale.py` sets these per-poll ceilings for 150 open PRs
+on two pages, including confirmations. Actual costs depend on repository activity and the
+provider's GraphQL pricing.
+
+| Scheduled poll | Requests | REST units | GraphQL points |
+| --- | ---: | ---: | ---: |
+| First walk and details | 4,000 | 4,000 | 500 |
+| Two PRs changed, one per page | 100 | 70 | 150 |
+| Unchanged | 50 | 20 | 150 |
+
+Inspect the poll log or `snapshot().github.poll` for completed and deferred open PRs.
+`by_caller` separates scheduled work (`cycle`), webhook reads and on-demand calls since the
+previous report. Requests include authenticated 304s (`not_modified`), which cost zero REST
+units. Successful REST reads with rate headers count as one unit each. GraphQL points come
+from GitHub's [`rateLimit.cost`](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api#returning-the-point-value-of-a-query).
+The `unknown_rest` and `unknown_graphql` counts show
+calls whose cost was unavailable. A tight snapshot budget can omit the breakdown or the
+report. The log retains both. A hold or cooldown can defer a whole poll. After reset,
+the least recently attempted PRs get the first detail reads.
+
 ## Configure the main CI dispatch wait
 
 In a project's `[projects.example.github]` table, `main_tip_grace_seconds` defaults to 90
