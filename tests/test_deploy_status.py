@@ -310,7 +310,7 @@ async def test_every_trigger_fires_for_each_valid_status_on_a_mixed_page(
             assert warnings == [
                 "GitHub deployment status row was invalid: expected an object (2 this poll)",
                 "GitHub deployment status row was invalid: unsupported deployment state "
-                "(1 this poll)",
+                "invalid-fixture-state (1 this poll)",
                 "GitHub deployment status row was invalid: expected a string (1 this poll)",
             ]
             await poll_deployments(ledger, api, client, "fixture", format_time(clock.now()))
@@ -365,7 +365,7 @@ async def test_a_flood_of_invalid_rows_logs_each_kind_once_per_poll(
         "GitHub deployment row was invalid: sha must be a full lowercase hexadecimal commit SHA "
         "(1 this poll)",
         "GitHub deployment status row was invalid: missing field id (40 this poll)",
-        "GitHub deployment status row was invalid: unsupported deployment state (80 this poll)",
+        "GitHub deployment status row was invalid: unsupported deployment state bogus (80 this poll)",
     ]
     # The valid row of each deployment is still recorded.
     assert [event.fields["deployment_id"] for event in events if event.kind == DEPLOY_STATUS] == [
@@ -617,3 +617,53 @@ async def test_only_own_lane_worker_can_report_and_replay(
         "state": "success",
         "finished": True,
     }
+
+
+async def test_rejected_status_histogram(
+    deploy_store: SqliteStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    states = [
+        "pending",
+        "waiting",
+        "future_state",
+        "waiting",
+        "success",
+        "fake\nline",
+        "a" * 5000,
+        "https://example.com",
+        "ghp_fixture",
+        "github_pat_fixture",
+    ]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/deployments"):
+            return httpx.Response(200, json=[{"id": 1, "sha": SHA, "environment": "Preview"}])
+        return httpx.Response(
+            200,
+            json=[
+                {"id": i, "state": state, "description": "sensitive"}
+                for i, state in enumerate(states, 1)
+            ],
+        )
+
+    clock = FixedClock()
+    ledger = Ledger(deploy_store, build_catalog(github_repository=REPO), clock)
+    api = GitHubReadClient(API, REPO)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        ledger.start()
+        try:
+            for _ in range(2):
+                caplog.clear()
+                await poll_deployments(ledger, api, client, "fixture", format_time(clock.now()))
+                warnings = [r.message for r in caplog.records if r.name == "plotroom.github"]
+                prefix = "GitHub deployment status row was invalid: unsupported deployment state "
+                assert warnings == [
+                    prefix + "waiting (2 this poll)",
+                    prefix + "future_state (1 this poll)",
+                    prefix + "<redacted> (5 this poll)",
+                ]
+            events = await ledger.events_after(0)
+        finally:
+            await ledger.stop()
+
+    assert [e.fields["state"] for e in events if e.kind == DEPLOY_STATUS] == ["pending", "success"]

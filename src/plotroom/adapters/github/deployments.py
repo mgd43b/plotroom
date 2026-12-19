@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from collections import Counter
 from dataclasses import replace
 from functools import partial
@@ -14,7 +15,7 @@ from plotroom.adapters.github.read import GitHubReadClient, Row, number, obj, ro
 from plotroom.core.events import NewEvent
 from plotroom.core.github import FetchCursor
 from plotroom.core.lanes import infer_lane
-from plotroom.core.reports import DEPLOY_STATUS, deploy_fields, validate_report_sha
+from plotroom.core.reports import DEPLOY_STATES, DEPLOY_STATUS, deploy_fields, validate_report_sha
 
 if TYPE_CHECKING:
     from plotroom.core.ledger import Ledger
@@ -42,6 +43,17 @@ class _Rejects:
 
     def __init__(self) -> None:
         self._counts: Counter[tuple[str, str]] = Counter()
+
+    def unsupported(self, state: str) -> None:
+        # Only short enum tokens may reach the log. Reject even short credential prefixes.
+        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}", state) or re.match(
+            r"gh[pousr]_|github_pat_|bearer|token_|sk-|xox[baprs]-|AKIA", state, re.IGNORECASE
+        ):
+            state = "<redacted>"
+        key = ("deployment status row", f"unsupported deployment state {state}")
+        if key not in self._counts and len(self._counts) >= 16:
+            key = ("deployment status row", "unsupported deployment state <other>")
+        self._counts[key] += 1
 
     def add(self, kind: str, exc: Exception) -> None:
         # Validators raise fixed messages; a missing field is named by its key, never its value.
@@ -222,7 +234,12 @@ async def _poll_statuses(
         events: list[NewEvent] = []
         for row in statuses:
             try:
-                events.append(_status_event(api.repository, deployment, identifier, sha, obj(row)))
+                status = obj(row)
+                state = string(status["state"])
+                if state not in DEPLOY_STATES:
+                    rejects.unsupported(state)
+                    continue
+                events.append(_status_event(api.repository, deployment, identifier, sha, status))
             except (KeyError, ValueError, TypeError, OverflowError) as exc:
                 rejects.add("deployment status row", exc)
         return events
