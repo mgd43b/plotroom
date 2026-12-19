@@ -66,6 +66,36 @@ matches the compare: the same head, the same number of commits, and every path t
 become flake candidates, and what `ignore_checks` does to them, is under
 [flake candidates](#flake-candidates-and-ci-policy-jobs).
 
+### GitHub Enterprise Server
+
+Leave `ghes_origin` unset for github.com. To trust one Enterprise Server, set its HTTPS origin
+in a fresh project. Check the host and optional port before supplying credentials.
+
+```toml
+[projects.example.github]
+repository = "owner/repository"
+ghes_origin = "https://ghes.example.com"
+```
+
+Use a PAT issued by that server or an App installed there. Plotroom derives REST at
+`/api/v3`, GraphQL at `/api/graphql` and web links at the site root. Omit `api_url` and
+any separate base URLs. Clerk commands include the host in `--repo`. Reads never fall back
+to github.com. Signed log and artifact downloads must use the same HTTPS origin and receive
+no API credentials. External storage redirects leave those downloads unavailable.
+
+Check `snapshot().github.capabilities` for the host, server version, selected REST version
+and failures by operation. Versions stay `unknown` until a response reports them. Diagnostics
+come from normal reads and reset at restart. The server must support REST version
+`2026-03-10` and the GraphQL fields used by each read. If a merge commit is absent from
+GraphQL, Plotroom requests that PR with REST version `2022-11-28`. Unavailable endpoints,
+unsupported API versions, access failures and rate limits can prevent a complete read.
+The merge gate refuses incomplete required evidence.
+
+The event log binds a project to its origin. Older GitHub history without a binding belongs
+to github.com. Use a separate, fresh project for loopback fixtures too.
+Changing the host or port makes the project unavailable before polling or credential resolution.
+Restore the original setting to recover its history, or use a new project ID for another server.
+
 ### GitHub App credentials
 
 For a project using an installed GitHub App, add its public client ID and

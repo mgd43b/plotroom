@@ -14,6 +14,10 @@ token_ref = "op://Vault/Item/field"
 that combines it with `token_file` or `app` is refused, and the variable is ignored when
 `token_ref` is set.
 
+For [GitHub Enterprise Server](features.md#github-enterprise-server), set `ghes_origin`
+in the same table and reference a PAT issued by that server. Check the HTTPS host and port
+before the first start. Use a separate project and credential for a different server.
+
 ## How it behaves
 
 - **One approval.** The daemon runs `op read --no-newline <reference>` the first time it needs the

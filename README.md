@@ -313,6 +313,8 @@ published separately, so the version it runs can be behind the latest release.
   own PRs, `plotroom gate` for scripts, checklist reminders,
   [GitHub webhook wake-ups](docs/features.md#wake-polling-from-github-webhooks) and lane sessions on a
   [hosted daemon](docs/running.md#use-a-hosted-daemon).
+- [GitHub Enterprise Server reads](docs/features.md#github-enterprise-server) are opt-in per
+  project. An offline HTTPS double exercises PAT and App access. Live verification is pending.
 - **Not done yet:** Plotroom's own merges and branch updates run only against test fixtures, and
   this repository's own clerk doesn't run on Plotroom yet. The details are below.
 

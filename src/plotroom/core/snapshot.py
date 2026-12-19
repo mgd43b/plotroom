@@ -155,6 +155,8 @@ def render_snapshot(
             "as_of": github.as_of,
             "as_of_is": GITHUB_AS_OF_IS,
         }
+        if github.capabilities is not None:
+            summary["capabilities"] = github.capabilities
         if github.backfill is not None:
             summary["backfill"] = github.backfill.render()
         if github.age_seconds is not None:

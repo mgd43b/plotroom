@@ -23,6 +23,7 @@ from plotroom.adapters.github import (
     is_github_api_url,
 )
 from plotroom.adapters.github.budget import RateFloor
+from plotroom.adapters.github.enterprise import enterprise_origin
 from plotroom.adapters.github.ticket_tree import validate_tree_path
 from plotroom.adapters.github.webhook import webhook_secret_name
 from plotroom.adapters.openrouter import OpenRouterRun
@@ -120,6 +121,14 @@ class GitHubConfig:
     # The webhook signing secret's source, when it is not the environment binding.
     webhook_secret_file: Path | None = None
     webhook_secret_ref: str | None = None
+    ghes_origin: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.ghes_origin is not None:
+            if self.api_url != enterprise_origin(self.ghes_origin) + "/api/v3":
+                raise ValueError("GitHub API does not match the trusted GHES origin")
+        elif not is_github_api_url(self.api_url) or (self.app and self.api_url != GITHUB_API):
+            raise ValueError("Untrusted GitHub API origin")
 
 
 @dataclass(frozen=True)
@@ -712,11 +721,26 @@ def _github_projects(
         token_file = None
         if "token_file" in settings:
             token_file = base / expand_path(f"{label}.token_file", settings["token_file"])
-        api_url = _string(f"{label}.api_url", settings.get("api_url", GITHUB_API)).rstrip("/")
-        if not is_github_api_url(api_url):
-            raise ConfigError(f"{label}.api_url must be the GitHub API or a loopback fixture")
-        if app is not None and api_url != GITHUB_API:
-            raise ConfigError(f"{label}.app requires the GitHub HTTPS API origin")
+        ghes_origin = None
+        if settings.keys() & {"token", "private_key", "pat", "access_token"} or any(
+            name.endswith(("_url", "_base", "_origin")) and name not in {"api_url", "ghes_origin"}
+            for name in settings
+        ):
+            raise ConfigError(f"{label} does not accept separate bases or credential values")
+        if "ghes_origin" in settings:
+            if "api_url" in settings:
+                raise ConfigError(f"{label}.ghes_origin cannot be combined with api_url")
+            try:
+                ghes_origin = enterprise_origin(settings["ghes_origin"])
+            except ValueError:
+                raise ConfigError(f"{label}.ghes_origin must be one HTTPS origin") from None
+            api_url = ghes_origin + "/api/v3"
+        else:
+            api_url = _string(f"{label}.api_url", settings.get("api_url", GITHUB_API)).rstrip("/")
+            if not is_github_api_url(api_url):
+                raise ConfigError(f"{label}.api_url must be the GitHub API or a loopback fixture")
+            if app is not None and api_url != GITHUB_API:
+                raise ConfigError(f"{label}.app requires the GitHub HTTPS API origin")
         poll_seconds = _integer(
             f"{label}.poll_seconds", settings.get("poll_seconds", 60), minimum=1
         )
@@ -738,12 +762,13 @@ def _github_projects(
             api_url,
             poll_seconds,
             _string_list(f"{label}.image_jobs", settings.get("image_jobs"), ()),
-            _merge_gate_policy(label, settings, poll_seconds, repository),
+            _merge_gate_policy(label, settings, poll_seconds, repository, ghes_origin),
             app,
             token_ref,
             _rate_floor(f"{label}.rate_floor", settings.get("rate_floor")),
             webhook_file,
             webhook_ref,
+            ghes_origin,
         )
     return configured
 
@@ -888,7 +913,11 @@ def _kodus_policy(
 
 
 def _merge_gate_policy(
-    label: str, settings: dict[str, Any], poll_seconds: int, repository: str
+    label: str,
+    settings: dict[str, Any],
+    poll_seconds: int,
+    repository: str,
+    ghes_origin: str | None,
 ) -> GatePolicy:
     minimum = (
         _integer(f"{label}.min_checks", settings["min_checks"], minimum=1)
@@ -961,6 +990,7 @@ def _merge_gate_policy(
             required_checks=tuple(cast("list[str]", required)),
             wait_for_main_tip=wait_for_main_tip,
             main_tip_grace=main_tip_grace,
+            github_host=ghes_origin.removeprefix("https://") if ghes_origin else None,
         )
     except OverflowError:
         raise ConfigError(f"{label}.poll_seconds is too large for the merge gate") from None

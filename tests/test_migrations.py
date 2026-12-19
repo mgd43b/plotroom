@@ -18,6 +18,7 @@ from sqlalchemy import MetaData, create_engine
 
 from conftest import authenticated_client, tool_json
 from fakes import FixedClock
+from plotroom.adapters.github import GITHUB_API
 from plotroom.adapters.store_sqlite import SqliteStore, head_revision, migrate, script_heads
 from plotroom.adapters.store_sqlite.migrate import (
     MIGRATIONS_DIR,
@@ -585,7 +586,7 @@ async def test_populated_claims_upgrade_reconciles_existing_tree_move(
     monkeypatch.delenv("PLOTROOM_DEMO_GITHUB_TOKEN", raising=False)
     config = replace(
         config,
-        github={"demo": GitHubConfig(repo, None, "http://127.0.0.1:1", 60)},
+        github={"demo": GitHubConfig(repo, None, GITHUB_API, 60)},
         github_ticket_trees={"demo": ("tickets", tmp_path)},
     )
     token = bearer(config, "demo")
@@ -594,7 +595,10 @@ async def test_populated_claims_upgrade_reconciles_existing_tree_move(
         daemon = Daemon(config, clock=FixedClock())
         task, port = await run_daemon(daemon)
         try:
-            assert await daemon.ledgers["demo"].events_after(0) == before
+            history = await daemon.ledgers["demo"].events_after(0)
+            assert history[:-1] == before
+            assert history[-1].kind == "github.origin_bound"
+            assert history[-1].fields == {"origin": "https://github.com"}
             assert (await daemon.ledgers["demo"].pull_request(repo, 1)) is not None
             async with authenticated_client(f"http://127.0.0.1:{port}/mcp", token) as client:
                 result = tool_json(await client.call_tool("overlaps", {"pr": 2}))

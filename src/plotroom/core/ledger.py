@@ -178,6 +178,7 @@ class Ledger:
         self._fixture_merge_enabled = fixture_merge_enabled
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
+        self.github_capabilities: Callable[[], dict[str, Any]] | None = None
         self._github_error_revision = 0
         self._github_hold_until: str | None = None
         self._github_webhook_poll_at: str | None = None
@@ -1118,6 +1119,7 @@ class Ledger:
             age_seconds=age,
             holding_until=holding,
             last_webhook_poll_at=self._github_webhook_poll_at,
+            capabilities=self.github_capabilities() if self.github_capabilities else None,
         )
 
     def _current_refusals(self, github: GitHubSummary | None) -> GitHubSummary | None:

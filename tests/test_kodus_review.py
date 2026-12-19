@@ -11,6 +11,7 @@ import pytest
 
 from plotroom.adapters.github import GitHubUnavailable, details
 from plotroom.adapters.github.details import GitHubDetailPoller
+from plotroom.adapters.github.enterprise import GitHubEnterprise
 from plotroom.adapters.github.kodus_review import fetch_kodus_review
 from plotroom.adapters.github.read import CADENCE_THREADS_QUERY, GitHubReadClient, Row
 from plotroom.app.config import ConfigError, load_config
@@ -94,6 +95,7 @@ class Provider:
         self.pull = Pull(23)
         self.pr = PullRequest(REPO, 23, "pr-23", self.pull.head, REPO, "open", NOW, NOW, True, 2)
         self.detail: Row = {**self.pull.row(), "user": {"login": "developer"}, "node_id": "PR_node"}
+        self.graphql_author: Row | None = {"login": "developer"}
         self.association = OpeningHeadAttestation(REPO, 23, self.detail["id"], CREATED_AT, OPENING)
         self.policy = replace(APP, opening_heads=(self.association,)) if cadence else APP
         self.current = check(self.pull, self.pr.head_sha, skipped=cadence)
@@ -117,7 +119,7 @@ class Provider:
     def handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         self.paths.append(path)
-        if path == "/graphql":
+        if path in ("/graphql", "/api/graphql"):
             assert request.method == "POST"
             assert CADENCE_THREADS_QUERY.strip().splitlines()[0] in request.content.decode()
             return httpx.Response(
@@ -130,7 +132,7 @@ class Provider:
                                 "id": "PR_node",
                                 "number": self.pr.number,
                                 "headRefOid": self.pr.head_sha,
-                                "author": {"login": "developer"},
+                                "author": self.graphql_author,
                                 "reviewThreads": {
                                     "nodes": [self.thread],
                                     "totalCount": self.thread_count,
@@ -142,7 +144,7 @@ class Provider:
                 },
             )
         assert request.method == "GET"
-        path = path.removeprefix(f"/repos/{REPO}")
+        path = path.removeprefix("/api/v3").removeprefix(f"/repos/{REPO}")
         if path == f"/pulls/{self.pr.number}":
             return httpx.Response(200, json=self.detail)
         if path == f"/pulls/{self.pr.number}/reviews":
@@ -161,11 +163,10 @@ class Provider:
             },
         )
 
-    async def read(self) -> Row:
+    async def read(self, enterprise: GitHubEnterprise | None = None) -> Row:
+        api = GitHubReadClient(enterprise.rest if enterprise else API, REPO, enterprise=enterprise)
         async with httpx.AsyncClient(transport=httpx.MockTransport(self.handle)) as client:
-            resource = await fetch_kodus_review(
-                GitHubReadClient(API, REPO), client, "fixture", self.pr, self.policy
-            )
+            resource = await fetch_kodus_review(api, client, "fixture", self.pr, self.policy)
         assert resource.complete
         return resource.attributes
 
@@ -321,6 +322,67 @@ async def test_attested_opening_review_and_answered_threads_allow_cadence_skip()
         OPENING,
         provider.opening["id"],
     )
+
+
+@pytest.mark.parametrize(
+    "case", ["unresolved", "reviewer", "only-reply", "extra-reply", "wrong-parent"]
+)
+async def test_deleted_comment_author_is_not_a_missing_ghes_field(case: str) -> None:
+    enterprise = GitHubEnterprise("https://ghes.example.com")
+    provider = Provider(cadence=True)
+    comments = provider.thread["comments"]
+    if case in {"extra-reply", "wrong-parent"}:
+        comments["nodes"].append(reply("other"))
+        comments["totalCount"] += 1
+    if case == "unresolved":
+        provider.thread["isResolved"] = False
+    deleted = comments["nodes"][0 if case == "reviewer" else -1]
+    deleted["author"] = None
+    deleted["authorAssociation"] = "OWNER"
+    if case == "wrong-parent":
+        deleted["replyTo"] = {"id": "unrelated"}
+
+    if case == "extra-reply":
+        assert (await provider.read(enterprise))["answered_threads"] == ["thread"]
+    else:
+        with pytest.raises(GitHubUnavailable, match="unresolved or unanswered"):
+            await provider.read(enterprise)
+    assert enterprise.report()["failures"] == {}
+
+
+async def test_omitted_comment_author_remains_incomplete_ghes_evidence() -> None:
+    enterprise = GitHubEnterprise("https://ghes.example.com")
+    provider = Provider(cadence=True)
+    del provider.thread["comments"]["nodes"][1]["author"]
+    with pytest.raises(GitHubUnavailable, match="field unavailable"):
+        await provider.read(enterprise)
+    assert enterprise.report()["failures"] == {
+        "GraphQL cadence threads": "GraphQL field unavailable"
+    }
+
+
+@pytest.mark.parametrize("source", ["rest", "graphql"])
+async def test_deleted_pull_author_cannot_confirm_cadence_identity(source: str) -> None:
+    enterprise = GitHubEnterprise("https://ghes.example.com")
+    provider = Provider(cadence=True)
+    if source == "rest":
+        provider.detail["user"] = None
+    else:
+        provider.graphql_author = None
+    with pytest.raises(GitHubUnavailable, match="pull request author"):
+        await provider.read(enterprise)
+    assert enterprise.report()["failures"] == {}
+
+
+async def test_deleted_review_user_neither_proves_nor_invalidates_a_bot_review() -> None:
+    provider = Provider()
+    provider.current["pull_requests"] = []
+    review = form(provider.pull, provider.pr.head_sha)
+    provider.reviews = [{**review, "id": 613, "user": None}]
+    with pytest.raises(GitHubUnavailable, match="lacks a verified review"):
+        await provider.read()
+    provider.reviews.append(review)
+    assert (await provider.read())["mode"] == "reviewed"
 
 
 async def test_cadence_skip_started_before_opening_review_completed_is_refused() -> None:

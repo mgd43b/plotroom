@@ -69,7 +69,7 @@ class AppFixture:
 
 
 @pytest.fixture
-def app_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[AppFixture]:
+def mounted_app_key(tmp_path: Path) -> tuple[Path, rsa.RSAPublicKey]:
     # This key exists only in this test directory and has no corresponding GitHub App.
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     key_file = tmp_path / "fixture-key.pem"
@@ -81,7 +81,14 @@ def app_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[App
         )
     )
     key_file.chmod(0o600)
-    public = private.public_key()
+    return key_file, private.public_key()
+
+
+@pytest.fixture
+def app_fixture(
+    mounted_app_key: tuple[Path, rsa.RSAPublicKey], monkeypatch: pytest.MonkeyPatch
+) -> Iterator[AppFixture]:
+    key_file, public = mounted_app_key
     data = AppFixture(FixedClock(), key_file)
 
     class Handler(BaseHTTPRequestHandler):

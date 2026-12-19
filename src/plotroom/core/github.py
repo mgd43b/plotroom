@@ -185,6 +185,7 @@ class GitHubSummary:
     failing: tuple[dict[str, Any], ...] = ()  # reads of the default branch that keep failing
     # When this process last started a poll woken by a signed webhook delivery.
     last_webhook_poll_at: str | None = None
+    capabilities: dict[str, Any] | None = None
 
 
 def valid_git_sha(value: object) -> bool:

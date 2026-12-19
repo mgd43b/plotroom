@@ -16,7 +16,7 @@ import aiosqlite
 import sqlite_vec  # pyright: ignore[reportMissingTypeStubs]
 from alembic.runtime.migration import MigrationContext
 from alembic.util import CommandError as AlembicError
-from sqlalchemy import URL, Connection, event
+from sqlalchemy import URL, Connection, event, text
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
@@ -268,6 +268,30 @@ class SqliteStore:
             return await _uninterrupted(
                 asyncio.to_thread(scheduled_backup, self.path, root, self.project_id, retain)
             )
+
+    async def github_origin(self) -> str | None:
+        """Inspect the project before starting its writer. A legacy poll may have seen no PRs."""
+        async with self._engine.connect() as connection:
+            binding = (
+                await connection.execute(
+                    text("""
+                SELECT json_extract(fields, '$.origin') FROM events
+                WHERE source = 'github' AND kind = 'github.origin_bound' AND upstream_id = 'project'
+            """)
+                )
+            ).first()
+            if binding is not None:
+                return str(binding[0])
+            history = await connection.execute(
+                text("""
+                SELECT EXISTS(SELECT 1 FROM events WHERE source = 'github')
+                    OR EXISTS(SELECT 1 FROM github_fetch_cursors)
+                    OR EXISTS(SELECT 1 FROM github_fetch_retries)
+                    OR EXISTS(SELECT 1 FROM github_pull_requests)
+                    OR EXISTS(SELECT 1 FROM github_resources)
+            """)
+            )
+            return "https://github.com" if history.scalar_one() else None
 
     async def revision(self) -> str | None:
         def read(connection: Any) -> str | None:

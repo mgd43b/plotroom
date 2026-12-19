@@ -262,6 +262,9 @@ def build_catalog(
     events.register(EventKind(FLAKE_EVENT, FLAKE_FIELDS, frozenset({"system"})))
     events.register(EventKind(MAIN_FLAKE_EVENT, FAILURE_FIELDS, frozenset({"system"})))
     catalog.register_item(ItemKind(FLAKE_CANDIDATE, 10, False, ("Investigate the flaky check",)))
+    events.register(
+        EventKind("github.origin_bound", (FieldSpec("origin", "str"),), frozenset({"system"}))
+    )
     for name, fields in GITHUB_FIELDS.items():
         events.register(EventKind(f"github.{name}", (REPOSITORY, *fields), frozenset({"system"})))
     for kind in PR_KINDS:

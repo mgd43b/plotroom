@@ -394,7 +394,10 @@ async def fetch_checks(
             raise GitHubShapeError("GitHub returned a check for a different head")
         pulls = [number(pull["number"]) for pull in rows(row.get("pull_requests", []))]
         details: Row = {"pull_numbers": pulls}
-        if row.get("html_url"):
+        if api.capabilities:
+            if link := api.capabilities.run_url(api.repository, row.get("html_url")):
+                details["run_url"] = link
+        elif row.get("html_url"):
             details["run_url"] = string(row["html_url"])
         app = obj(row["app"]) if row.get("app") is not None else None
         app_slug = app.get("slug") if app is not None else None

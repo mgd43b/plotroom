@@ -239,7 +239,7 @@ async def _merge_item(
             "merge",
             str(pull.number),
             "--repo",
-            pull.repository,
+            f"{policy.github_host}/{pull.repository}" if policy.github_host else pull.repository,
             f"--{policy.merge_method}",
             "--match-head-commit",
             pull.head_sha,
