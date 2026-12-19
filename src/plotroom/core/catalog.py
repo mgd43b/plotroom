@@ -46,6 +46,7 @@ from plotroom.core.clerk_import import (
     clerk_import,
 )
 from plotroom.core.commands import Command, CommandRegistry
+from plotroom.core.conflicts import REMERGE, WARNING
 from plotroom.core.deploy_window import freeze, unfreeze
 from plotroom.core.events import EventKind, EventRegistry, FieldSpec
 from plotroom.core.github import PR_FIELDS, PR_KINDS
@@ -346,6 +347,10 @@ def build_catalog(
             record_if=lambda result: bool(result["created"]),
         ),
         rules=(WriterRule("worker", owns_lane),),
+    )
+    catalog.register_item(ItemKind(WARNING, 10, True, ("Coordinate the conflicting PRs",)))
+    catalog.register_item(
+        ItemKind(REMERGE, 10, False, ("Re-merge now from the updated default branch",))
     )
     catalog.register_item(ItemKind(CLAIM_OVERLAP, 10, True, ("Coordinate the lane claims",)))
     catalog.register_item(ItemKind(PR_CLAIM_OVERLAP, 10, True, ("Coordinate the PR and claim",)))

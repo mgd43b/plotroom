@@ -62,6 +62,7 @@ from plotroom.adapters.store_sqlite.work_items_sql import ready_work_items
 from plotroom.core.actions import Action, QueuedAction
 from plotroom.core.ask_checks import Ask
 from plotroom.core.claims import Claim
+from plotroom.core.conflicts import conflict_page
 from plotroom.core.events import Event, LedgerError
 from plotroom.core.github import (
     SNAPSHOT_HEALTH,
@@ -299,6 +300,15 @@ class SqliteStore:
 
         async with self._engine.connect() as connection:
             return await connection.run_sync(read)
+
+    @asynccontextmanager
+    async def conflict_reader(self) -> AsyncGenerator[SqliteTransaction]:
+        async with self._engine.connect() as connection, connection.begin():
+            handle = SqliteTransaction(connection)
+            try:
+                yield handle
+            finally:
+                handle.expire()
 
     @asynccontextmanager
     async def transaction(self) -> AsyncGenerator[SqliteTransaction]:
@@ -565,9 +575,16 @@ class SqliteStore:
                 shared=shared,
             )
 
-    async def read_merge_gate(self, repository: str | None, number: int) -> GateSnapshot:
+    async def read_merge_gate(
+        self, repository: str | None, number: int, *, conflict_offset: int | None = None
+    ) -> GateSnapshot:
         async with self._engine.connect() as connection, connection.begin():
-            return await load_gate_snapshot(SqliteTransaction(connection), repository, number)
+            tx = SqliteTransaction(connection)
+            snapshot = await load_gate_snapshot(tx, repository, number)
+            if conflict_offset is None or repository is None:
+                return snapshot
+            page = await conflict_page(tx, repository, number, conflict_offset)
+            return replace(snapshot, textual_conflicts=page)
 
     async def list_decisions(self, governs: str | None) -> list[Decision]:
         async with self._engine.connect() as connection:

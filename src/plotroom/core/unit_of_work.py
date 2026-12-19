@@ -17,6 +17,7 @@ from plotroom.core.actions import Action
 from plotroom.core.asks import reconcile_asks
 from plotroom.core.budgets import BUDGET_ITEM, BUDGET_THRESHOLD, Budget
 from plotroom.core.claims import Claim, reconcile_claim_pairs
+from plotroom.core.conflicts import reconcile
 from plotroom.core.events import (
     AppendResult,
     Event,
@@ -65,7 +66,7 @@ from plotroom.ports.search import (
     SearchBackfill,
     SearchRecord,
 )
-from plotroom.ports.store import Transaction
+from plotroom.ports.store import ConflictWriter, Transaction
 from plotroom.ports.work_items import WorkItem
 
 if TYPE_CHECKING:
@@ -104,8 +105,11 @@ class UnitOfWork:
         append_role: str | None = None,
         id_factory: Callable[[], str] = new_event_id,
         search: Search | None = None,
+        conflict_repository: str | None = None,
     ) -> None:
         self._tx = tx
+        self.conflict_repository = conflict_repository
+        self._conflicts_changed = False
         self._events = events
         self._clock = clock
         self._role = role
@@ -125,6 +129,17 @@ class UnitOfWork:
         self._tick = False
         self._quiet_items = False
         self._quiet_last: dict[str, Item] = {}
+
+    @property
+    def conflicts(self) -> ConflictWriter:
+        if not isinstance(self._tx, ConflictWriter):
+            raise TypeError("configured store cannot record conflict advice")
+        return self._tx
+
+    async def refresh_conflicts(self) -> None:
+        if self.conflict_repository and self._conflicts_changed:
+            await reconcile(self, self.conflict_repository)
+            self._conflicts_changed = False
 
     @property
     def role(self) -> str:
@@ -302,6 +317,7 @@ class UnitOfWork:
             ):
                 self.merge_observations[pull.number] = (pull, transition)
         await self._tx.save_pull_request(pull)
+        self._conflicts_changed = True
         if not merge_sha_only:
             self.merge_pull_numbers.add(pull.number)
             self.all_merge_pulls = True  # branch membership may change the first PR on a lane
@@ -344,6 +360,8 @@ class UnitOfWork:
                 if pull is not None and (record := pull_text_record(pull, result)) is not None:
                     # Accepted list observations own the live text, including same-version edits.
                     await self.index_search_record(record, only_if_absent=True)
+        if resource == MAIN:
+            self._conflicts_changed = True
         if resource in (MAIN, MAIN_CI):
             self.all_merge_pulls = True
         elif resource in (CHECKS, COMMIT_STATUSES):
@@ -413,6 +431,7 @@ class UnitOfWork:
 
     async def save_lane(self, lane: Lane) -> None:
         await self._tx.save_lane(lane)
+        self._conflicts_changed = True
         self.all_merge_pulls = True
 
     async def _settlements(self, lane: str) -> dict[int | str, dict[str, str]]:

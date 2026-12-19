@@ -232,6 +232,47 @@ body, signature and secret are never logged. `snapshot().github.last_webhook_pol
 process last started a woken poll; it is absent until the first. `/readyz` does not change. How to
 expose the path is under [receive GitHub webhooks](running.md#receive-github-webhooks).
 
+## Textual conflict advice
+
+To enable predictions for one project, set `conflict_mirror` in its existing GitHub table.
+Leave it out to keep the feature off. No comparison task runs in that case.
+
+```toml
+[projects.demo.github]
+repository = "example/project"
+conflict_mirror = "mirrors/project.git"
+```
+
+Use a trusted, read-only bare Git directory for that repository. Relative paths start at the
+configuration file's directory. Supply Git with `merge-tree --write-tree` support and keep the
+mirror current separately, including PR heads, candidate commits and their history. Plotroom
+uses full commit IDs from its GitHub projection and the queue builder. It runs Git in temporary
+repositories with access to the mirror's objects, without checking out files, fetching, running
+hooks or custom merge drivers, or writing branches.
+
+Each pass checks up to 32 comparisons and 8 pending links with at most four concurrent Git
+commands. Each command has ten seconds. An unfinished check, missing object or timeout leaves
+the result `unknown` for another pass. Before reporting `clean`, Plotroom checks that both heads'
+trees and blobs are available, even for a fast-forward. It reuses completed results while the
+pins match.
+A changed default tip invalidates comparisons against that tip and its candidate. Independent
+PR pairs still use their two heads. At 150 open PRs there are 11,175 pairs and 150 default-tip
+checks, so the first pass gives partial coverage. Git runs outside the ledger writer.
+
+The queue builder can supply one ordered candidate with `Ledger.set_conflict_candidate` using
+a candidate SHA, default tip and ordered PR numbers with head SHAs. It withdraws the candidate
+with `None` and resupplies it on startup. The comparison covers each open PR outside that set.
+[Lane warnings and gate details](tools.md) leave the merge rules, including the path
+overlap check, unchanged. A pair conflict prompts the waiting lane only after the other PR's
+merge commit is confirmed in the default branch's history. For a queue-only conflict, a merged
+member must report the exact candidate SHA and the default branch must contain it. Explicitly
+replacing or withdrawing an active candidate cancels its pending warnings. A tip change or
+a member leaving the open list preserves the link while GitHub supplies the merge SHA.
+
+Migration `0033` adds the comparison cache, candidate input, pending links and landing receipts
+even when the feature is off. Startup backs up an existing ledger in `migration-backups/`
+before upgrading it. Pending links survive restarts and delayed merge commit information.
+
 ## Local merge readiness
 
 The orchestrator and clerk can call `merge_gate(pr)` for an advisory verdict

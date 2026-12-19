@@ -10,7 +10,8 @@ hitl: false
 risk: high
 tracker_id: "514"
 remote: "https://github.com/mgd43b/plotroom/issues/514"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Predict textual conflicts and prompt the waiting lane
