@@ -1,0 +1,23 @@
+[[entry]]
+id = 92
+type = "story"
+title = "Keep claims while work continues"
+description = "Path claims and lane assignments have separate lifetimes. Use structured evidence, propose release of quiet claims and expose only genuinely free work. Provides typed heartbeat and hold checks to 93."
+verify = "Advance a fake clock across the quiet window with each signal, then inspect the audit record and assignment eligibility."
+covers = ["R1"]
+after = ["100.89", "100.90"]
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 93
+type = "story"
+title = "Track urgent pickup and stopped workers"
+description = "Transport receipts and wait counts cannot prove pickup or worker health. Track deadlines, keyed retries, reassignment proposals, lane receipts and stop episodes. Uses 92 for lane identity, heartbeat and ownership checks."
+verify = "Exercise Switchboard and drain doubles with a fake clock, missed pickup, recovery and a shared worker."
+covers = ["R2"]
+after = ["100.89", "100.90", 92]
+hitl = false
+risk = "high"
+refine = true
