@@ -40,6 +40,7 @@ from plotroom.core.outside_merge import (
     queue_merge_review,
     review_pending_merges,
 )
+from plotroom.core.trains import TRAIN_VERIFIED, TrainMember
 from plotroom.core.trigger_actions import DeliveryRoute
 from plotroom.core.unit_of_work import EventExpired, UnitOfWork
 
@@ -128,6 +129,18 @@ async def observe_merge(
         and (item.context["repository"], item.context["head_sha"])
         == (pull.repository, pull.head_sha)
     )
+    if uow.train_repository == pull.repository and pull.merge_commit_sha:
+        train = await uow.trains.get(pull.repository, pull.merge_commit_sha)
+        if (
+            train
+            and train.state in {"passed", "landed", "stale"}
+            and TrainMember(pull.number, pull.head_sha) in train.pins.members
+            and await uow.find_event(
+                "core", TRAIN_VERIFIED, f"{pull.repository}:{pull.merge_commit_sha}"
+            )
+        ):
+            gated = True
+            pending = None
     classification = (
         pending.fields["classification"]
         if pending is not None
@@ -445,6 +458,8 @@ async def reconcile_merge_controller(
         else:
             await uow.clear_item(DUPLICATE_PR, subject)
 
+        if uow.train_repository == repository and await uow.trains.tracked(repository, number):
+            snapshot = replace(snapshot, train_member=True)
         verdict = evaluate_gate(snapshot, policy, uow.now() if policy.wait_for_main_tip else now)
         lane_id = snapshot.lane.id if snapshot.lane else None
         current_at = None
@@ -473,6 +488,9 @@ async def reconcile_merge_controller(
             )
             await log_verdict(uow, pull, verdict, lane_id)
         await uow.clear_item(MERGE_READY, subject)
+        if verdict.reasons[0].code == "train_member":
+            await uow.clear_item(MERGE_REFUSAL, subject)
+            continue
         await _refusal_item(uow, pull, snapshot, verdict)
         if (
             branch_updates

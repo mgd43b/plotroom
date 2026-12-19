@@ -1437,3 +1437,33 @@ async def test_claim_upgrade_backs_up_unmapped_claims_without_inventing_evidence
                         assert not db.execute(f"SELECT * FROM {table}").fetchall()
     finally:
         await store.close()
+
+
+async def test_train_upgrade_backs_up_0034_and_leaves_existing_pulls_untracked(
+    tmp_path: Path,
+) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-trains", "0034"))
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        repo = "fixture/project"
+        seed_legacy_pull(
+            store.path,
+            repo,
+            ObservedPull(7, "topic", "a" * 40, repo, "open", "2026-12-19T12:00:00Z", ""),
+        )
+        await store.migrate()
+        [backup] = (tmp_path / "migration-backups").glob("demo.db.pre-migration-*.bak")
+        for path in (backup, store.path):
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT number FROM github_pull_requests").fetchall() == [(7,)]
+                (revision,) = db.execute("SELECT version_num FROM alembic_version").fetchone()
+                assert revision == ("0034" if path == backup else head_revision())
+                tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master")}
+                if path == backup:
+                    assert tables.isdisjoint({"trains", "train_members"})
+                else:
+                    assert not db.execute("SELECT * FROM trains").fetchall()
+                    assert not db.execute("SELECT * FROM train_members").fetchall()
+    finally:
+        await store.close()

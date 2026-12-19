@@ -326,6 +326,9 @@ published separately, so the version it runs can be behind the latest release.
 - [Textual conflict advice](docs/features.md#textual-conflict-advice) is opt-in per project.
   A local Git mirror lets lanes see conflicting PRs and learn when to merge the updated default
   branch. Fixture checks cover the feature. Live verification is pending.
+- [Stacked train advice](docs/features.md#stacked-trains) is opt-in per project. The clerk or
+  orchestrator can check an ordered candidate against its tested base and recover the queue
+  after a failure. Landing is simulated only in fixtures. Live verification is pending.
 - **Not done yet:** Plotroom's own merges and branch updates run only against test fixtures, and
   this repository's own clerk doesn't run on Plotroom yet. The details are below.
 
