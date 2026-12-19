@@ -52,3 +52,12 @@ claude_session = "22222222-2222-4222-8222-222222222222"
   `drain_session` setting names that session; run the drain with the `drain` role token.
 
 If a worker has both, the relay address wins.
+
+## Urgent delivery
+
+[Urgent sends](tools.md#track-urgent-pickup) use the same relay or drain. The text is a JSON
+object with the message ID, lane, worker, work items, deadline and original text. Keep the
+outer action key to recognize repeat deliveries. A route for a shared worker or a worker
+with several open lanes cannot select one session. If the route is ambiguous, missing or
+has changed, the orchestrator can still see the missed deadline and contact the lane
+directly. Ordinary merge notices never require pickup.

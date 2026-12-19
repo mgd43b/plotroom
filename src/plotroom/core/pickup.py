@@ -35,10 +35,22 @@ class PickupPolicy:
     window: timedelta
     retries: int
     retry_interval: timedelta
+    heartbeat: timedelta | None = None
 
     def __post_init__(self) -> None:
         if self.window <= timedelta() or self.retry_interval <= timedelta() or self.retries < 0:
             raise ValueError("pickup intervals must be positive and retries nonnegative")
+
+
+@dataclass(frozen=True)
+class PickupSettings:
+    policy: PickupPolicy
+    routes: Mapping[str, DeliveryRoute]
+    shared_workers: frozenset[str]
+    board: str | None
+
+
+URGENT_PREFIX = "send:urgent:"
 
 
 @dataclass(frozen=True)
@@ -129,7 +141,7 @@ async def enqueue_urgent(
         "text": text,
         "message": target["message"],
     }
-    key = await uow.enqueue_action(cause, SEND, payload, discriminator=target["message"])
+    key = await uow.enqueue_action(cause, SEND, payload, stable_key=f"{URGENT_PREFIX}{cause.id}")
     return Pickup(
         target["message"],
         target["lane"],
@@ -161,6 +173,24 @@ async def reserve_delivery(
         return None
     if pickup.attempts and now < (pickup.retry_at or pickup.deadline):
         return None
+    if not await can_deliver(
+        uow, pickup, routes=routes, board=board, shared_workers=shared_workers
+    ):
+        return None
+    retry_at = pickup.deadline if now < pickup.deadline else now + policy.retry_interval
+    return replace(pickup, attempts=pickup.attempts + 1, retry_at=retry_at)
+
+
+async def can_deliver(
+    uow: UnitOfWork,
+    pickup: Pickup,
+    *,
+    routes: Mapping[str, DeliveryRoute],
+    board: str | None,
+    shared_workers: Collection[str],
+) -> bool:
+    if pickup.picked_up_at is not None:
+        return False
     # A worker-wide destination cannot disambiguate sessions, even with an explicit lane.
     route = routes.get(pickup.worker)
     if (
@@ -170,19 +200,14 @@ async def reserve_delivery(
         or route != pickup.route
         or (route.channel == "switchboard" and (not board or board != pickup.board))
     ):
-        return None
+        return False
     stop = await uow.active_item(WORKER_STOPPED.name, pickup.lane)
     if stop and stop.context["reason"] == "safety_stop":
-        return None
+        return False
     lanes = await uow.worker_lanes(pickup.worker)
-    if (
-        len(lanes) != 1
-        or lanes[0].id != pickup.lane
-        or not await _holds(uow, lanes[0], pickup.items)
-    ):
-        return None
-    retry_at = pickup.deadline if now < pickup.deadline else now + policy.retry_interval
-    return replace(pickup, attempts=pickup.attempts + 1, retry_at=retry_at)
+    return (
+        len(lanes) == 1 and lanes[0].id == pickup.lane and await _holds(uow, lanes[0], pickup.items)
+    )
 
 
 async def check_pickup(uow: UnitOfWork, pickup: Pickup, *, now: datetime | None = None) -> Pickup:
@@ -227,3 +252,92 @@ async def accept_pickup(uow: UnitOfWork, pickup: Pickup | None, args: dict[str, 
         context = {**item.context, "picked_up_at": format_time(now), "proposal": None}
         await uow.save_item(replace(item, context=context, seq=await uow.allocate_seq()))
     return replace(pickup, picked_up_at=now, retry_at=None)
+
+
+async def acknowledge(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
+    row = await uow.pickups.find_message(args["message"])
+    picked = await accept_pickup(uow, row, args)
+    if picked != row:
+        await uow.pickups.save_pickup(picked)
+        await uow.pickups.cancel(picked.action_key, uow.now())
+    assert picked.picked_up_at is not None
+    return {
+        "message": picked.message,
+        "lane": picked.lane,
+        "picked_up_at": format_time(picked.picked_up_at),
+        "miss_item": picked.miss_item,
+    }
+
+
+async def current_delivery(uow: UnitOfWork, key: str) -> bool:
+    settings = uow.pickup
+    if settings is None:
+        return False
+    row = await uow.pickups.find_action(key)
+    return row is not None and await can_deliver(
+        uow,
+        row,
+        routes=settings.routes,
+        board=settings.board,
+        shared_workers=settings.shared_workers,
+    )
+
+
+async def replay_lease(uow: UnitOfWork, result: dict[str, Any]) -> dict[str, Any]:
+    """Do not turn an old receipt into fresh delivery authority or extend its lease."""
+    lease = result.get("lease")
+    if not lease or not lease["action_key"].startswith(URGENT_PREFIX):
+        return result
+    key = lease["action_key"]
+    if not await current_delivery(uow, key):
+        return {"lease": None}
+    now = uow.now()
+    if not await uow.pickups.live_lease(key, lease["act_id"], now):
+        return {"lease": None}
+    if "lease_seconds" in lease:
+        remaining = (datetime.fromisoformat(lease["expires_at"]) - now).total_seconds()
+        return {"lease": {**lease, "lease_seconds": min(remaining, lease["lease_seconds"])}}
+    return result
+
+
+async def charge_delivery(uow: UnitOfWork, key: str) -> bool:
+    """Called only for an unleased row, in the transaction that gives it to the sender."""
+    settings = uow.pickup
+    if settings is None or (row := await uow.pickups.find_action(key)) is None:
+        return False
+    charged = await reserve_delivery(
+        uow,
+        row,
+        policy=settings.policy,
+        routes=settings.routes,
+        board=settings.board,
+        shared_workers=settings.shared_workers,
+        lease_until=None,
+    )
+    if charged is None:
+        return False
+    await uow.pickups.save_pickup(charged)
+    return True
+
+
+async def sweep_pickups(uow: UnitOfWork) -> None:
+    settings = uow.pickup
+    if settings is None:
+        return
+    now = uow.now()
+    for row in await uow.pickups.due(now, settings.policy.retries):
+        checked = await check_pickup(uow, row, now=now)
+        if checked != row:
+            await uow.pickups.save_pickup(checked)
+        if (
+            checked.attempts <= settings.policy.retries
+            and (checked.retry_at is None or checked.retry_at <= now)
+            and await can_deliver(
+                uow,
+                checked,
+                routes=settings.routes,
+                board=settings.board,
+                shared_workers=settings.shared_workers,
+            )
+        ):
+            await uow.pickups.requeue(checked.action_key, await uow.allocate_seq())

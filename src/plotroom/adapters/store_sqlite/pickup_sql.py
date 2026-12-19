@@ -1,6 +1,7 @@
 """Pickup deadlines and monitor baselines inside the project writer's transaction."""
 
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -31,80 +32,133 @@ def _pickup(row: Row[Any]) -> Pickup:
     )
 
 
-async def find_message(connection: AsyncConnection, message: str) -> Pickup | None:
-    row = (
-        await connection.execute(
-            text("SELECT * FROM urgent_pickups WHERE message=:message"), {"message": message}
+class SqlitePickups:
+    def __init__(self, live: Callable[[], AsyncConnection]) -> None:
+        self._live = live
+
+    async def find_message(self, message: str) -> Pickup | None:
+        row = (
+            await self._live().execute(
+                text("SELECT * FROM urgent_pickups WHERE message=:message"), {"message": message}
+            )
+        ).one_or_none()
+        return _pickup(row) if row else None
+
+    async def find_action(self, key: str) -> Pickup | None:
+        row = (
+            await self._live().execute(
+                text("SELECT * FROM urgent_pickups WHERE action_key=:key"), {"key": key}
+            )
+        ).one_or_none()
+        return _pickup(row) if row else None
+
+    async def due(self, now: datetime, retries: int) -> list[Pickup]:
+        """The first miss is due even when delivery is blocked or no attempts remain."""
+        rows = await self._live().execute(
+            text("""
+                SELECT * FROM urgent_pickups
+                WHERE picked_up_at IS NULL AND deadline <= :now
+                  AND (miss_item IS NULL OR attempts=0
+                       OR (retry_at <= :now AND attempts <= :retries))
+                ORDER BY deadline, message
+            """),
+            {"now": format_time(now), "retries": retries},
         )
-    ).one_or_none()
-    return _pickup(row) if row else None
+        return [_pickup(row) for row in rows]
 
-
-async def find_action(connection: AsyncConnection, key: str) -> Pickup | None:
-    row = (
-        await connection.execute(
-            text("SELECT * FROM urgent_pickups WHERE action_key=:key"), {"key": key}
+    async def save_pickup(self, pickup: Pickup) -> None:
+        await self._live().execute(
+            text("""
+                INSERT INTO urgent_pickups (
+                    message, lane, worker, items, deadline, action_key, repository, channel,
+                    destination, board, attempts, retry_at, picked_up_at, miss_item
+                ) VALUES (
+                    :message, :lane, :worker, :items, :deadline, :key, :repository, :channel,
+                    :destination, :board, :attempts, :retry, :picked_up, :miss
+                ) ON CONFLICT(message) DO UPDATE SET
+                    attempts=excluded.attempts, retry_at=excluded.retry_at,
+                    picked_up_at=excluded.picked_up_at, miss_item=excluded.miss_item
+            """),
+            {
+                "message": pickup.message,
+                "lane": pickup.lane,
+                "worker": pickup.worker,
+                "items": json.dumps(pickup.items),
+                "deadline": format_time(pickup.deadline),
+                "key": pickup.action_key,
+                "repository": pickup.repository,
+                "channel": pickup.route.channel if pickup.route else None,
+                "destination": pickup.route.destination if pickup.route else None,
+                "board": pickup.board,
+                "attempts": pickup.attempts,
+                "retry": format_time(pickup.retry_at) if pickup.retry_at else None,
+                "picked_up": format_time(pickup.picked_up_at) if pickup.picked_up_at else None,
+                "miss": pickup.miss_item,
+            },
         )
-    ).one_or_none()
-    return _pickup(row) if row else None
 
+    async def monitors(self) -> list[LaneMonitor]:
+        rows = await self._live().execute(text("SELECT * FROM lane_monitors ORDER BY lane"))
+        return [
+            LaneMonitor(row.lane, row.worker, datetime.fromisoformat(row.since)) for row in rows
+        ]
 
-async def due(connection: AsyncConnection, now: datetime, retries: int) -> list[Pickup]:
-    """The first miss is due even when delivery is blocked or no attempts remain."""
-    rows = await connection.execute(
-        text("""
-            SELECT * FROM urgent_pickups
-            WHERE picked_up_at IS NULL AND deadline <= :now
-              AND (miss_item IS NULL OR (retry_at <= :now AND attempts <= :retries))
-            ORDER BY deadline, message
-        """),
-        {"now": format_time(now), "retries": retries},
-    )
-    return [_pickup(row) for row in rows]
+    async def save_monitor(self, monitor: LaneMonitor) -> None:
+        await self._live().execute(
+            text("""
+                INSERT INTO lane_monitors (lane, worker, since) VALUES (:lane, :worker, :since)
+                ON CONFLICT(lane) DO UPDATE SET worker=excluded.worker, since=excluded.since
+            """),
+            {"lane": monitor.lane, "worker": monitor.worker, "since": format_time(monitor.since)},
+        )
 
+    async def remove_monitor(self, lane: str) -> None:
+        await self._live().execute(
+            text("DELETE FROM lane_monitors WHERE lane=:lane"), {"lane": lane}
+        )
 
-async def save_pickup(connection: AsyncConnection, pickup: Pickup) -> None:
-    await connection.execute(
-        text("""
-            INSERT INTO urgent_pickups (
-                message, lane, worker, items, deadline, action_key, repository, channel,
-                destination, board, attempts, retry_at, picked_up_at, miss_item
-            ) VALUES (
-                :message, :lane, :worker, :items, :deadline, :key, :repository, :channel,
-                :destination, :board, :attempts, :retry, :picked_up, :miss
-            ) ON CONFLICT(message) DO UPDATE SET
-                attempts=excluded.attempts, retry_at=excluded.retry_at,
-                picked_up_at=excluded.picked_up_at, miss_item=excluded.miss_item
-        """),
-        {
-            "message": pickup.message,
-            "lane": pickup.lane,
-            "worker": pickup.worker,
-            "items": json.dumps(pickup.items),
-            "deadline": format_time(pickup.deadline),
-            "key": pickup.action_key,
-            "repository": pickup.repository,
-            "channel": pickup.route.channel if pickup.route else None,
-            "destination": pickup.route.destination if pickup.route else None,
-            "board": pickup.board,
-            "attempts": pickup.attempts,
-            "retry": format_time(pickup.retry_at) if pickup.retry_at else None,
-            "picked_up": format_time(pickup.picked_up_at) if pickup.picked_up_at else None,
-            "miss": pickup.miss_item,
-        },
-    )
+    async def live_lease(self, key: str, lease: str, now: datetime) -> bool:
+        result = await self._live().execute(
+            text("""
+                SELECT 1 FROM actions WHERE action_key=:key AND state='pending'
+                  AND json_extract(payload, '$._bridge_lease.id')=:lease
+                  AND json_extract(payload, '$._bridge_lease.expires')>:now
+                UNION ALL
+                SELECT 1 FROM claude_outbox WHERE action_key=:key AND done=0
+                  AND lease_id=:lease AND expires_at>:now
+            """),
+            {"key": key, "lease": lease, "now": format_time(now)},
+        )
+        return result.first() is not None
 
+    async def cancel(self, key: str, now: datetime) -> None:
+        """Retire queued retries but let a current sender acknowledge its lease."""
+        params = {"key": key, "now": format_time(now)}
+        await self._live().execute(
+            text("""UPDATE actions SET state='done' WHERE action_key=:key AND state='pending'
+                    AND coalesce(json_extract(payload, '$._bridge_lease.expires'), '')<=:now"""),
+            params,
+        )
+        await self._live().execute(
+            text("""UPDATE claude_outbox SET done=1 WHERE action_key=:key AND done=0
+                    AND (expires_at IS NULL OR expires_at<=:now)"""),
+            params,
+        )
 
-async def monitors(connection: AsyncConnection) -> list[LaneMonitor]:
-    rows = await connection.execute(text("SELECT * FROM lane_monitors ORDER BY lane"))
-    return [LaneMonitor(row.lane, row.worker, datetime.fromisoformat(row.since)) for row in rows]
-
-
-async def save_monitor(connection: AsyncConnection, monitor: LaneMonitor) -> None:
-    await connection.execute(
-        text("""
-            INSERT INTO lane_monitors (lane, worker, since) VALUES (:lane, :worker, :since)
-            ON CONFLICT(lane) DO UPDATE SET worker=excluded.worker, since=excluded.since
-        """),
-        {"lane": monitor.lane, "worker": monitor.worker, "since": format_time(monitor.since)},
-    )
+    async def requeue(self, key: str, seq: int) -> None:
+        """Wake only a completed delivery. A pending or leased row already owns the key."""
+        await self._live().execute(
+            text("""
+                UPDATE claude_outbox SET done=0, seq=:seq, lease_id=NULL, expires_at=NULL
+                WHERE action_key=:key AND done=1
+            """),
+            {"key": key, "seq": seq},
+        )
+        await self._live().execute(
+            text("""
+                UPDATE actions SET state='pending'
+                WHERE action_key=:key AND state='done'
+                  AND NOT EXISTS (SELECT 1 FROM claude_outbox WHERE action_key=:key)
+            """),
+            {"key": key},
+        )

@@ -31,6 +31,7 @@ from plotroom.adapters.store_sqlite import (
     triggers_sql,
     work_items_sql,
 )
+from plotroom.adapters.store_sqlite.pickup_sql import SqlitePickups
 from plotroom.adapters.store_sqlite.trains_sql import SqliteTrains
 from plotroom.core.actions import Action
 from plotroom.core.ask_checks import Ask, IssueComment
@@ -179,6 +180,10 @@ class SqliteTransaction:
         if self._expired:
             raise RuntimeError("this transaction has ended; a retained handle cannot write")
         return self._connection
+
+    @property
+    def pickups(self) -> SqlitePickups:
+        return SqlitePickups(self._live)
 
     @property
     def trains(self) -> SqliteTrains:

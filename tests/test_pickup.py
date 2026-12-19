@@ -1,7 +1,4 @@
-"""Pickup transitions with real writer, board, ownership and delivery doubles.
-
-Until the store is wired, the fixture carries the immutable pickup rows between ledger opens.
-"""
+"""Pickup through the project writer, SQLite board, relay and drain."""
 
 import asyncio
 import json
@@ -11,7 +8,6 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -22,10 +18,9 @@ from plotroom.adapters.switchboard import Switchboard
 from plotroom.app.config import load_config
 from plotroom.app.runtime import ProjectRuntime
 from plotroom.core.actions import SWITCHBOARD_SEND
-from plotroom.core.catalog import build_catalog
+from plotroom.core.catalog import build_catalog, register_bridge, register_pickup
 from plotroom.core.claim_release import ClaimPolicy
-from plotroom.core.commands import Command
-from plotroom.core.events import FieldSpec, LedgerError, format_time
+from plotroom.core.events import LedgerError, format_time
 from plotroom.core.lane_binding import SessionCheckout
 from plotroom.core.ledger import Ledger
 from plotroom.core.next_items import Item
@@ -33,12 +28,8 @@ from plotroom.core.pickup import (
     MISSED_PICKUP,
     Pickup,
     PickupPolicy,
-    accept_pickup,
-    check_pickup,
-    enqueue_urgent,
-    owns_worker_lane,
-    prepare_urgent,
     reserve_delivery,
+    sweep_pickups,
 )
 from plotroom.core.pickup_stops import (
     WORKER_STOPPED,
@@ -46,52 +37,35 @@ from plotroom.core.pickup_stops import (
     check_heartbeat,
     report_worker,
 )
-from plotroom.core.roles import WriterRule
 from plotroom.core.trigger_actions import DeliveryRoute
 from plotroom.core.unit_of_work import UnitOfWork
 from test_trigger_actions import REPO, ROUTES, drain, pull, runtime, trigger
 
 POLICY = PickupPolicy(timedelta(seconds=10), 2, timedelta(seconds=5))
 GAP = timedelta(seconds=30)
-LANE = FieldSpec("lane", "str")
 
 
 @asynccontextmanager
 async def project(
     directory: Path,
     clock: FixedClock,
-    rows: dict[str, Pickup],
     *,
     shared: frozenset[str] = frozenset(),
     claim_policy: ClaimPolicy | None = None,
+    bridged: bool = False,
+    policy: PickupPolicy = POLICY,
 ) -> AsyncGenerator[Ledger]:
     store = SqliteStore("demo", directory)
     await store.migrate()
     catalog = build_catalog(
-        frozenset(ROUTES), github_repository=REPO, delivery_routes=ROUTES, shared_workers=shared
+        frozenset(ROUTES),
+        github_repository=REPO,
+        delivery_routes=ROUTES,
+        shared_workers=shared,
     )
-    catalog.register_item(MISSED_PICKUP)
-    catalog.register_item(WORKER_STOPPED)
-    catalog.commands.register(
-        Command(
-            "urgent_send",
-            (LANE, FieldSpec("text", "str"), FieldSpec("item", "str", required=False)),
-            partial(prepare_urgent, policy=POLICY),
-            lane_scoped=True,
-        ),
-        rules=(WriterRule("orchestrator"),),
-    )
-
-    async def pickup(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
-        row = await accept_pickup(uow, rows.get(args["message"]), args)
-        rows[row.message] = row
-        assert row.picked_up_at is not None
-        return {"picked_up_at": format_time(row.picked_up_at)}
-
-    catalog.commands.register(
-        Command("pickup", (LANE, FieldSpec("message", "str")), pickup, lane_scoped=True),
-        rules=(WriterRule("worker", partial(owns_worker_lane, shared_workers=shared)),),
-    )
+    catalog = register_pickup(catalog, policy, "fixture-board")
+    if bridged:
+        register_bridge(catalog, "fixture-board", {}, ROUTES, action_attempts=1)
     ledger = Ledger(
         store,
         catalog,
@@ -100,6 +74,7 @@ async def project(
         claim_policy=claim_policy,
         drain_enabled=True,
         watcher_roles=("worker:desktop",),
+        bridge_workers=("relay",) if bridged else None,
     )
     ledger.start()
     try:
@@ -123,42 +98,40 @@ async def start(ledger: Ledger, worker: str = "desktop", lane: str = "a", item: 
     )
 
 
-async def send(ledger: Ledger, rows: dict[str, Pickup], request: str = "send") -> Pickup:
+async def send(ledger: Ledger, request: str = "send") -> Pickup:
     args = {"lane": "a", "item": "Sample/Project#1", "text": "check this"}
     result = await ledger.execute("orchestrator", "urgent_send", request, args)
 
-    async def queue(uow: UnitOfWork) -> Pickup:
-        cause = await uow.find_event("core", "core.urgent_send", f"orchestrator:{request}")
-        assert cause is not None
-        return await enqueue_urgent(uow, cause, routes=ROUTES, board="fixture-board")
+    return await stored(ledger, result.result["message"])
 
-    if not result.replayed:
-        row = await ledger.run("system", queue)
-        rows[row.message] = row
-    return rows[result.result["message"]]
+
+async def stored(ledger: Ledger, message: str) -> Pickup:
+    result = await ledger.run("system", lambda uow: uow.pickups.find_message(message))
+    assert result
+    return result
 
 
 async def items(ledger: Ledger, kind: str = MISSED_PICKUP.name) -> list[Item]:
     return [item for item in (await ledger.read_board("orchestrator"))[1] if item.kind == kind]
 
 
-async def tick(ledger: Ledger, rows: dict[str, Pickup]) -> None:
-    for message, row in rows.items():
-        rows[message] = await ledger.run("system", partial(check_pickup, pickup=row))
+async def tick(ledger: Ledger) -> None:
+    await ledger.run("system", sweep_pickups)
 
 
 async def attempt(
     ledger: Ledger,
-    rows: dict[str, Pickup],
     message: str,
     *,
     shared: frozenset[str] = frozenset(),
     lease_seconds: int = 0,
 ) -> Pickup | None:
     async def reserve(uow: UnitOfWork) -> Pickup | None:
-        return await reserve_delivery(
+        row = await uow.pickups.find_message(message)
+        assert row
+        charged = await reserve_delivery(
             uow,
-            rows[message],
+            row,
             policy=POLICY,
             routes=ROUTES,
             board="fixture-board",
@@ -166,10 +139,11 @@ async def attempt(
             lease_until=uow.now() + timedelta(seconds=lease_seconds),
         )
 
-    result = await ledger.run("system", reserve)
-    if result is not None:
-        rows[message] = result
-    return result
+        if charged:
+            await uow.pickups.save_pickup(charged)
+        return charged
+
+    return await ledger.run("system", reserve)
 
 
 @pytest.mark.parametrize("worker", ["desktop", "relay"])
@@ -178,12 +152,10 @@ async def test_channel_receipt_never_counts_as_pickup(
     tmp_path: Path, worker: str, timely: bool
 ) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
-    async with project(tmp_path, clock, rows) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger, worker)
-        row = await send(ledger, rows)
-        assert await send(ledger, rows) == row
-        assert await attempt(ledger, rows, row.message)
+        row = await send(ledger)
+        assert await send(ledger) == row
         if worker == "desktop":
             assert await runtime(ledger, clock).run_one_action()
             lease = (await drain(ledger, "outbox_lease", "lease"))["lease"]
@@ -218,20 +190,20 @@ async def test_channel_receipt_never_counts_as_pickup(
         assert key == row.action_key
         assert row.message in text
         assert "check this" in text
-        assert rows[row.message].picked_up_at is None
+        assert (await stored(ledger, row.message)).picked_up_at is None
         clock.advance(9)
         args = {"lane": "a", "message": row.message}
         if timely:
             await ledger.execute(f"worker:{worker}", "pickup", "receipt", args)
-        await tick(ledger, rows)
+        await tick(ledger)
         assert not await items(ledger)
     clock.advance(1)
-    async with project(tmp_path, clock, rows) as ledger:
-        await tick(ledger, rows)
+    async with project(tmp_path, clock) as ledger:
+        await tick(ledger)
         if timely:
             assert (await ledger.execute(f"worker:{worker}", "pickup", "receipt", args)).replayed
             assert not await items(ledger)
-            assert await attempt(ledger, rows, row.message) is None
+            assert await attempt(ledger, row.message) is None
         else:
             [miss] = await items(ledger)
             assert miss.subject_ref == row.message
@@ -242,34 +214,33 @@ async def test_late_pickup_before_delivery_updates_one_occurrence(
     tmp_path: Path, tick_first: bool
 ) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
-    async with project(tmp_path, clock, rows) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger)
-        row = await send(ledger, rows)
+        row = await send(ledger)
         clock.advance(10)
         if tick_first:
-            await tick(ledger, rows)
+            await tick(ledger)
             [miss] = await items(ledger)
             assert miss.role == "orchestrator"
             assert miss.context["proposal"] == "reassign"
             await ledger.execute("orchestrator", "ack", "handled", {"item": miss.id})
-            assert rows[row.message].picked_up_at is None
-            assert await attempt(ledger, rows, row.message)
+            assert (await stored(ledger, row.message)).picked_up_at is None
+            assert await attempt(ledger, row.message)
         args = {"message": row.message, "lane": row.lane}
         result = await ledger.execute("worker:desktop", "pickup", "first", args)
         assert result.result["picked_up_at"] == format_time(row.deadline)
-        item_id = rows[row.message].miss_item
+        item_id = (await stored(ledger, row.message)).miss_item
         assert item_id is not None
-    async with project(tmp_path, clock, rows) as ledger:
+    async with project(tmp_path, clock) as ledger:
         clock.advance(60)
         before = await ledger.head_seq()
-        await tick(ledger, rows)
+        await tick(ledger)
         assert (await ledger.execute("worker:desktop", "pickup", "first", args)).replayed
         assert await ledger.head_seq() == before
         assert (
             await ledger.execute("worker:desktop", "pickup", "again", args)
         ).result == result.result
-        assert await attempt(ledger, rows, row.message) is None
+        assert await attempt(ledger, row.message) is None
         item = await ledger.run("system", lambda uow: uow.find_item(item_id))
         assert item is not None
         assert item.context["picked_up_at"] == result.result["picked_up_at"]
@@ -279,16 +250,15 @@ async def test_late_pickup_before_delivery_updates_one_occurrence(
 
 async def test_explicit_lane_and_message_and_recorded_scope_on_replay(tmp_path: Path) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
     shared = frozenset({"desktop"})
-    async with project(tmp_path, clock, rows, shared=shared) as ledger:
+    async with project(tmp_path, clock, shared=shared) as ledger:
         await start(ledger)
-        row = await send(ledger, rows)
+        row = await send(ledger)
         args = {"lane": "a", "message": row.message}
         good = SessionCheckout("worktree", branch="branch-1")
         with pytest.raises(LedgerError, match="binding"):
             await ledger.execute("worker:desktop", "pickup", "missing", args)
-        assert await attempt(ledger, rows, row.message, shared=shared) is None
+        assert await attempt(ledger, row.message, shared=shared) is None
         await start(ledger, lane="b", item="#2")
         sibling = SessionCheckout("worktree", branch="b")
         for role, checkout, target in (
@@ -304,10 +274,10 @@ async def test_explicit_lane_and_message_and_recorded_scope_on_replay(tmp_path: 
         ):
             with pytest.raises(LedgerError):
                 await ledger.execute(role, "pickup", "receipt", target, checkout=checkout)
-        assert rows[row.message] == row
+        assert (await stored(ledger, row.message)) == row
         clock.advance(10)
-        await tick(ledger, rows)
-        assert await attempt(ledger, rows, row.message) is None
+        await tick(ledger)
+        assert await attempt(ledger, row.message) is None
         [miss] = await items(ledger)
         assert miss.context["proposal"] == "reassign"
         await ledger.execute("worker:desktop", "pickup", "receipt", args, checkout=good)
@@ -319,30 +289,29 @@ async def test_explicit_lane_and_message_and_recorded_scope_on_replay(tmp_path: 
 
 async def test_bounded_attempts_across_restart_and_lease_expiry(tmp_path: Path) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
-    async with project(tmp_path, clock, rows) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger)
-        row = await send(ledger, rows)
-        assert await attempt(ledger, rows, row.message)
+        row = await send(ledger)
+        assert await attempt(ledger, row.message)
         clock.advance(9)
-        assert await attempt(ledger, rows, row.message) is None
+        assert await attempt(ledger, row.message) is None
         clock.advance(1)
-        await tick(ledger, rows)
-        assert await attempt(ledger, rows, row.message, lease_seconds=1) is None
-        first = await attempt(ledger, rows, row.message)
+        await tick(ledger)
+        assert await attempt(ledger, row.message, lease_seconds=1) is None
+        first = await attempt(ledger, row.message)
         assert first
         assert first.attempts == 2
         assert first.action_key == row.action_key
-    async with project(tmp_path, clock, rows) as ledger:
-        assert await attempt(ledger, rows, row.message) is None
+    async with project(tmp_path, clock) as ledger:
+        assert await attempt(ledger, row.message) is None
         clock.advance(5)
-        last = await attempt(ledger, rows, row.message)
+        last = await attempt(ledger, row.message)
         assert last
         assert last.attempts == 3
         assert last.action_key == row.action_key
         clock.advance(60)
-        await tick(ledger, rows)
-        assert await attempt(ledger, rows, row.message) is None
+        await tick(ledger)
+        assert await attempt(ledger, row.message) is None
         [miss] = await items(ledger)
         assert miss.context["proposal"] == "reassign"
         [lane] = (await ledger.read_board("orchestrator"))[3]
@@ -354,11 +323,10 @@ async def test_finished_assignment_and_late_replay_leave_new_owners_claim_intact
     tmp_path: Path,
 ) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
-    async with project(tmp_path, clock, rows) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger)
-        row = await send(ledger, rows)
-        assert await attempt(ledger, rows, row.message)
+        row = await send(ledger)
+        assert await attempt(ledger, row.message)
         await pull(ledger, 1, state="open")
         await ledger.execute(
             "worker:desktop",
@@ -375,8 +343,8 @@ async def test_finished_assignment_and_late_replay_leave_new_owners_claim_intact
             {"lane": "next", "globs": ["src/**"], "reason": "new assignment"},
         )
         clock.advance(10)
-        await tick(ledger, rows)
-        assert await attempt(ledger, rows, row.message) is None
+        await tick(ledger)
+        assert await attempt(ledger, row.message) is None
         args = {"lane": "a", "message": row.message}
         await ledger.execute("worker:desktop", "pickup", "late", args)
         assert (await ledger.execute("worker:desktop", "pickup", "late", args)).replayed
@@ -393,13 +361,12 @@ async def test_finished_lane_retains_the_item_until_the_worker_clears_its_veto(
     tmp_path: Path, keep_policy: bool
 ) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
     policy = ClaimPolicy(REPO, timedelta(hours=1), timedelta(minutes=2))
     args = {"lane": "a", "item": "#1", "waiting_on": ""}
-    async with project(tmp_path, clock, rows, claim_policy=policy) as ledger:
+    async with project(tmp_path, clock, claim_policy=policy) as ledger:
         await start(ledger)
-        row = await send(ledger, rows)
-        assert await attempt(ledger, rows, row.message)
+        row = await send(ledger)
+        assert await attempt(ledger, row.message)
         await ledger.execute("worker:desktop", "lane_update", "hold", {**args, "unpushed": True})
         await pull(ledger, 1, state="open")
         await ledger.execute(
@@ -409,20 +376,18 @@ async def test_finished_lane_retains_the_item_until_the_worker_clears_its_veto(
             {"lane": "a", "head_sha": "a" * 40, "pr": 1, "checklist": []},
         )
         await pull(ledger, 1)
-    async with project(
-        tmp_path, clock, rows, claim_policy=policy if keep_policy else None
-    ) as ledger:
+    async with project(tmp_path, clock, claim_policy=policy if keep_policy else None) as ledger:
         clock.advance(10)
-        assert await attempt(ledger, rows, row.message)
+        assert await attempt(ledger, row.message)
         await ledger.execute("worker:desktop", "lane_update", "clear", {**args, "unpushed": False})
         clock.advance(5)
-        assert await attempt(ledger, rows, row.message) is None
+        assert await attempt(ledger, row.message) is None
 
 
 async def test_gap_uses_only_typed_heartbeat_despite_active_watcher(tmp_path: Path) -> None:
     clock = FixedClock()
     monitor = LaneMonitor("a", "desktop", clock.now())
-    async with project(tmp_path, clock, {}) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger)
         clock.advance(5)
         args = {"lane": "a", "item": f"{REPO}#1", "waiting_on": ""}
@@ -443,7 +408,7 @@ async def test_gap_uses_only_typed_heartbeat_despite_active_watcher(tmp_path: Pa
         [episode] = await items(ledger, WORKER_STOPPED.name)
         assert episode.context["reason"] == "heartbeat_gap"
         assert episode.role == "orchestrator"
-    async with project(tmp_path, clock, {}) as ledger:
+    async with project(tmp_path, clock) as ledger:
         clock.advance(1)
         monitor = await ledger.run("system", partial(check_heartbeat, monitor=monitor, window=GAP))
         assert await items(ledger, WORKER_STOPPED.name) == [episode]
@@ -462,7 +427,7 @@ async def test_structured_stop_is_immediate_and_recovery_allows_recurrence(
 ) -> None:
     clock = FixedClock()
     monitor = LaneMonitor("a", "desktop", clock.now())
-    async with project(tmp_path, clock, {}) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger)
         with pytest.raises(LedgerError):
             await ledger.run("worker:relay", partial(report_worker, monitor=monitor, status=reason))
@@ -504,7 +469,7 @@ async def test_a_report_upgrades_the_gap_and_survives_later_heartbeats(
 ) -> None:
     clock = FixedClock()
     monitor = LaneMonitor("a", "desktop", clock.now())
-    async with project(tmp_path, clock, {}) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger)
         clock.advance(30)
         monitor = await ledger.run("system", partial(check_heartbeat, monitor=monitor, window=GAP))
@@ -527,45 +492,43 @@ async def test_a_report_upgrades_the_gap_and_survives_later_heartbeats(
 
 async def test_an_unrelated_release_preserves_independent_deadlines(tmp_path: Path) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
-    async with project(tmp_path, clock, rows) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger)
         await start(ledger, "relay", "other", "#2")
         path = {"lane": "other", "globs": ["src/**"]}
         await ledger.execute("worker:relay", "claim", "other", {**path, "reason": "other work"})
-        first = await send(ledger, rows)
+        first = await send(ledger)
         clock.advance(5)
-        second = await send(ledger, rows, "second")
+        second = await send(ledger, "second")
         assert first.action_key != second.action_key
         await ledger.execute("worker:relay", "release", "release", path)
         clock.advance(5)
-        await tick(ledger, rows)
+        await tick(ledger)
         [miss] = await items(ledger)
         assert miss.subject_ref == first.message
-        assert rows[second.message] == second
+        assert (await stored(ledger, second.message)) == second
         clock.advance(5)
-        await tick(ledger, rows)
+        await tick(ledger)
         assert {item.subject_ref for item in await items(ledger)} == {first.message, second.message}
 
 
 @pytest.mark.parametrize("worker", ["desktop", "relay"])
 async def test_retry_cannot_follow_a_changed_destination(tmp_path: Path, worker: str) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
-    async with project(tmp_path, clock, rows) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger, worker)
-        row = await send(ledger, rows)
-        assert await attempt(ledger, rows, row.message)
+        row = await send(ledger)
+        assert await attempt(ledger, row.message)
     clock.advance(10)
-    async with project(tmp_path, clock, rows) as ledger:
-        await tick(ledger, rows)
+    async with project(tmp_path, clock) as ledger:
+        await tick(ledger)
         other = DeliveryRoute(ROUTES[worker].channel, "other")
         assert (
             await ledger.run(
                 "system",
                 partial(
                     reserve_delivery,
-                    pickup=rows[row.message],
+                    pickup=(await stored(ledger, row.message)),
                     policy=POLICY,
                     routes={worker: other},
                     shared_workers=(),
@@ -581,7 +544,7 @@ async def test_retry_cannot_follow_a_changed_destination(tmp_path: Path, worker:
                     "system",
                     partial(
                         reserve_delivery,
-                        pickup=rows[row.message],
+                        pickup=(await stored(ledger, row.message)),
                         policy=POLICY,
                         routes=ROUTES,
                         shared_workers=(),
@@ -591,16 +554,15 @@ async def test_retry_cannot_follow_a_changed_destination(tmp_path: Path, worker:
                 )
                 is None
             )
-        assert await attempt(ledger, rows, row.message)
+        assert await attempt(ledger, row.message)
 
 
 async def test_safety_stop_blocks_an_urgent_retry_even_while_snoozed(tmp_path: Path) -> None:
     clock = FixedClock()
-    rows: dict[str, Pickup] = {}
-    async with project(tmp_path, clock, rows) as ledger:
+    async with project(tmp_path, clock) as ledger:
         await start(ledger)
-        row = await send(ledger, rows)
-        assert await attempt(ledger, rows, row.message)
+        row = await send(ledger)
+        assert await attempt(ledger, row.message)
         monitor = LaneMonitor("a", "desktop", clock.now())
         await ledger.run(
             "worker:desktop", partial(report_worker, monitor=monitor, status="safety_stop")
@@ -608,8 +570,8 @@ async def test_safety_stop_blocks_an_urgent_retry_even_while_snoozed(tmp_path: P
         [stop] = await items(ledger, WORKER_STOPPED.name)
         await ledger.execute("orchestrator", "ack", "handled", {"item": stop.id})
         clock.advance(10)
-        await tick(ledger, rows)
-        assert await attempt(ledger, rows, row.message) is None
+        await tick(ledger)
+        assert await attempt(ledger, row.message) is None
         assert len(await items(ledger)) == 1
 
 
@@ -628,6 +590,7 @@ claude_session = "22222222-2222-4222-8222-222222222222"
         encoding="utf-8",
     )
     config = load_config(settings, {})
+    assert not config.pickup
     assert config.github["demo"].api_url == "https://api.github.com"
     routes = config.delivery_routes["demo"]
     clock = FixedClock()

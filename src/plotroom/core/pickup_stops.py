@@ -2,13 +2,14 @@
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.issue_refs import issue_key
 from plotroom.core.next_items import ItemKind
 
 if TYPE_CHECKING:
+    from plotroom.core.claim_release import ClaimEvidence
     from plotroom.core.unit_of_work import UnitOfWork
 
 
@@ -51,7 +52,7 @@ async def report_worker(uow: UnitOfWork, monitor: LaneMonitor, status: str) -> L
         lane is None
         or lane.state == "archived"
         or lane.worker != monitor.worker
-        or uow.role != f"worker:{monitor.worker}"
+        or uow.role not in ("orchestrator", f"worker:{monitor.worker}")
     ):
         raise LedgerError("forbidden", "a worker can only report its own current lane")
     if status == "recovered":
@@ -63,7 +64,13 @@ async def report_worker(uow: UnitOfWork, monitor: LaneMonitor, status: str) -> L
     return monitor
 
 
-async def check_heartbeat(uow: UnitOfWork, monitor: LaneMonitor, window: timedelta) -> LaneMonitor:
+async def check_heartbeat(
+    uow: UnitOfWork,
+    monitor: LaneMonitor,
+    window: timedelta,
+    *,
+    evidence: ClaimEvidence | None = None,
+) -> LaneMonitor:
     """Only a typed heartbeat for an assigned item can end a gap.
 
     An explicit crash or safety stop requires an explicit recovery report.
@@ -72,7 +79,7 @@ async def check_heartbeat(uow: UnitOfWork, monitor: LaneMonitor, window: timedel
     if lane is None or lane.state == "archived" or lane.worker != monitor.worker:
         await uow.clear_item(WORKER_STOPPED.name, monitor.lane)
         return monitor
-    evidence = await uow.activity.claim_evidence()
+    evidence = evidence or await uow.activity.claim_evidence()
     items = evidence.items.get(lane.id, {})
     latest = monitor.since
     for ref in lane.work_items:
@@ -92,3 +99,42 @@ async def check_heartbeat(uow: UnitOfWork, monitor: LaneMonitor, window: timedel
     if uow.now() >= monitor.since + window:
         await _stop(uow, monitor, "heartbeat_gap")
     return monitor
+
+
+async def worker_status(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
+    lane = await uow.find_lane(args["lane"])
+    if lane is None:
+        raise LedgerError("not_found", "unknown lane")
+    monitor = LaneMonitor(lane.id, lane.worker, uow.now())
+    monitor = await report_worker(uow, monitor, args["status"])
+    if args["status"] == "recovered" and uow.pickup and uow.pickup.policy.heartbeat:
+        await uow.pickups.save_monitor(monitor)
+    return {"lane": lane.id, "status": args["status"]}
+
+
+async def monitor_lanes(uow: UnitOfWork) -> None:
+    """Start a new watch once and reuse the same typed evidence for the whole sweep."""
+    window = uow.pickup.policy.heartbeat if uow.pickup else None
+    previous = {monitor.lane: monitor for monitor in await uow.pickups.monitors()}
+    stops = await uow.active_items(WORKER_STOPPED.name)
+    if not window and not previous and not stops:
+        return
+    active = {lane.id: lane for lane in await uow.active_lanes()}
+    watched = {lane.id for lane in active.values() if window and lane.work_items}
+    for lane in previous.keys() - watched:
+        await uow.pickups.remove_monitor(lane)
+    for stop in stops:
+        if stop.subject_ref not in active or (
+            stop.subject_ref not in watched and stop.context["reason"] == "heartbeat_gap"
+        ):
+            await uow.clear_item(WORKER_STOPPED.name, stop.subject_ref)
+    if not window:
+        return
+    evidence = await uow.activity.claim_evidence()
+    for lane in active.values():
+        if not lane.work_items:
+            continue
+        monitor = previous.get(lane.id) or LaneMonitor(lane.id, lane.worker, uow.now())
+        updated = await check_heartbeat(uow, monitor, window, evidence=evidence)
+        if previous.get(lane.id) != updated:
+            await uow.pickups.save_monitor(updated)

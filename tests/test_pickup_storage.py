@@ -1,84 +1,298 @@
-"""Isolated schema fixture until the train migration lands."""
+"""Deadline ticks, delivery leases and worker health through the migrated ledger."""
 
 from dataclasses import replace
-from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
-from sqlalchemy import URL
-from sqlalchemy.ext.asyncio import create_async_engine
 
+from drain_standin import DrainStandIn
 from fakes import FixedClock
-from plotroom.adapters.store_sqlite import pickup_sql
-from plotroom.core.pickup import Pickup
-from plotroom.core.pickup_stops import LaneMonitor
-from plotroom.core.trigger_actions import DeliveryRoute
+from plotroom.app.runtime import ProjectRuntime
+from plotroom.core.actions import SWITCHBOARD_SEND, Action
+from plotroom.core.ledger import Ledger
+from plotroom.core.pickup_stops import WORKER_STOPPED
+from test_pickup import GAP, POLICY, items, project, send, start, stored, tick
+from test_trigger_actions import ROUTES, runtime
 
 
-@pytest.mark.parametrize(
-    "route", [None, DeliveryRoute("claude", "session"), DeliveryRoute("switchboard", "peer")]
-)
-async def test_reopen_preserves_identity_and_only_due_messages_return(
-    tmp_path: Path, route: DeliveryRoute | None
+async def lease(ledger: Ledger, worker: str, request: str) -> dict[str, Any] | None:
+    if worker == "desktop":
+        receipt = await ledger.execute("drain", "outbox_lease", request, {})
+    else:
+        receipt = await ledger.execute(
+            "bridge", "bridge_lease", request, {"board": "fixture-board"}
+        )
+    return receipt.result["lease"]
+
+
+@pytest.mark.parametrize("worker", ["relay", "desktop"])
+@pytest.mark.parametrize("expire", [False, True])
+async def test_completed_and_expired_leases_obey_one_limit_after_restart(
+    tmp_path: Path, worker: str, expire: bool
 ) -> None:
     clock = FixedClock()
-    url = URL.create("sqlite+aiosqlite", database=str(tmp_path / "project.db"))
-    engine = create_async_engine(url)
-    deadline = clock.now() + timedelta(seconds=10)
-    monitor = LaneMonitor("lane", "worker", clock.now())
-    row = Pickup(
-        "first",
-        monitor.lane,
-        monitor.worker,
-        ("#1", "ticket"),
-        deadline,
-        "first-key",
-        "sample/project",
-        route,
-        "board" if route and route.channel == "switchboard" else None,
-    )
-    later = replace(
-        row, message="second", action_key="second-key", deadline=deadline + timedelta(days=1)
-    )
-    try:
-        async with engine.begin() as connection:
-            await connection.exec_driver_sql("""
-                CREATE TABLE urgent_pickups (
-                    message TEXT PRIMARY KEY, lane TEXT, worker TEXT, items TEXT,
-                    deadline TEXT, action_key TEXT UNIQUE, repository TEXT, channel TEXT,
-                    destination TEXT, board TEXT, attempts INTEGER, retry_at TEXT,
-                    picked_up_at TEXT, miss_item TEXT
+    receiver = DrainStandIn()
+    acts: set[str] = set()
+    for step in range(4):
+        async with project(tmp_path, clock, bridged=True) as ledger:
+            if step == 0:
+                await start(ledger, worker)
+                await send(ledger)
+                if worker == "desktop":
+                    assert await runtime(ledger, clock).run_one_action()
+            else:
+                clock.advance(61 if expire else 10)
+                await tick(ledger)
+                await tick(ledger)
+                assert len(await items(ledger)) == 1
+            row = await send(ledger)
+            current = await lease(ledger, worker, str(step))
+            if step == 3:
+                assert current is None
+                assert row.attempts == 3
+                assert not await items(ledger, "failed_action")
+                break
+            assert current
+            assert current["action_key"] == row.action_key
+            assert current["act_id"] not in acts
+            acts.add(current["act_id"])
+            assert await lease(ledger, worker, f"busy-{step}") is None
+            if worker == "desktop":
+                receiver.deliver(current)
+            if not expire:
+                role, command = (
+                    ("drain", "outbox_done") if worker == "desktop" else ("bridge", "bridge_done")
                 )
-            """)
-            await connection.exec_driver_sql("""
-                CREATE TABLE lane_monitors (lane TEXT PRIMARY KEY, worker TEXT, since TEXT)
-            """)
-            await pickup_sql.save_monitor(connection, monitor)
-            await pickup_sql.save_pickup(connection, row)
-            await pickup_sql.save_pickup(connection, later)
-            assert not await pickup_sql.due(connection, clock.now(), 1)
-        await engine.dispose()
-        async with engine.begin() as connection:
-            assert await pickup_sql.monitors(connection) == [monitor]
-            assert await pickup_sql.find_message(connection, row.message) == row
-            assert await pickup_sql.find_action(connection, row.action_key) == row
-            assert await pickup_sql.find_action(connection, "ordinary") is None
-            clock.advance(10)
-            assert await pickup_sql.due(connection, clock.now(), 1) == [row]
-            row = replace(
-                row, attempts=1, retry_at=clock.now() + timedelta(seconds=10), miss_item="item"
+                await ledger.execute(role, command, str(step), {"act_id": current["act_id"]})
+    assert len(acts) == 3
+    if worker == "desktop":
+        assert len(receiver.deliveries) == 1
+
+
+@pytest.mark.parametrize("worker", ["relay", "desktop"])
+async def test_late_pickup_cancels_queued_redelivery(tmp_path: Path, worker: str) -> None:
+    clock = FixedClock()
+    async with project(tmp_path, clock, bridged=True) as ledger:
+        await start(ledger, worker)
+        row = await send(ledger)
+        if worker == "desktop":
+            assert await runtime(ledger, clock).run_one_action()
+        first = await lease(ledger, worker, "first")
+        assert first
+        clock.advance(61)
+        await tick(ledger)
+        await ledger.execute(
+            f"worker:{worker}", "pickup", "late", {"lane": "a", "message": row.message}
+        )
+    async with project(tmp_path, clock, bridged=True) as ledger:
+        await tick(ledger)
+        assert await lease(ledger, worker, "next") is None
+        assert (await stored(ledger, row.message)).attempts == 1
+        assert (await items(ledger))[0].context["proposal"] is None
+
+
+async def test_lost_local_relay_response_does_not_spin_or_duplicate_effect(tmp_path: Path) -> None:
+    clock = FixedClock()
+    calls: list[str] = []
+    effects: dict[str, str] = {}
+
+    async def relay(action: Action) -> None:
+        calls.append(action.key)
+        assert effects.setdefault(action.key, action.payload["body"]) == action.payload["body"]
+        raise TimeoutError
+
+    for step in range(4):
+        async with project(tmp_path, clock) as ledger:
+            runner = ProjectRuntime(
+                ledger,
+                clock,
+                tick_seconds=5,
+                action_attempts=1,
+                delivery_routes=ROUTES,
+                handlers={SWITCHBOARD_SEND: relay},
             )
-            await pickup_sql.save_pickup(connection, row)
-            assert not await pickup_sql.due(connection, clock.now(), 1)
-        await engine.dispose()
-        async with engine.begin() as connection:
-            clock.advance(10)
-            assert await pickup_sql.due(connection, clock.now(), 1) == [row]
-            assert not await pickup_sql.due(connection, clock.now(), 0)
-            row = replace(row, picked_up_at=clock.now(), retry_at=None)
-            await pickup_sql.save_pickup(connection, row)
-            assert not await pickup_sql.due(connection, clock.now(), 1)
-            assert await pickup_sql.find_message(connection, row.message) == row
-            assert await pickup_sql.find_message(connection, later.message) == later
-    finally:
-        await engine.dispose()
+            if step == 0:
+                await start(ledger, "relay")
+            else:
+                clock.advance(10)
+                assert await runner.tick_if_due()
+                assert len(await items(ledger)) == 1
+            row = await send(ledger)
+            assert await runner.run_one_action() == (step < 3)
+            assert not await runner.run_one_action()
+            assert calls == [row.action_key] * min(step + 1, 3)
+            assert not await items(ledger, "failed_action")
+    assert len(effects) == 1
+
+
+async def test_tick_exposes_both_conditions_and_keeps_protected_claim(tmp_path: Path) -> None:
+    clock = FixedClock()
+    policy = replace(POLICY, heartbeat=GAP)
+    async with project(tmp_path, clock, policy=policy) as ledger:
+        await start(ledger)
+        await send(ledger)
+        await ledger.execute(
+            "worker:desktop", "claim", "claim", {"lane": "a", "globs": ["src/**"], "reason": "work"}
+        )
+    async with project(tmp_path, clock, policy=policy) as ledger:
+        runner = runtime(ledger, clock)
+        clock.advance(60)
+        with ledger.watchers.waiting("worker:desktop"):
+            assert await runner.tick_if_due()
+        [stop] = await items(ledger, WORKER_STOPPED.name)
+        assert stop.context["reason"] == "heartbeat_gap"
+        assert len(await items(ledger)) == 1
+        assert not await items(ledger, "watcher_not_running")
+        [claim] = await ledger.run("system", lambda uow: uow.lane_claims())
+        assert claim.lane == "a"
+        assert claim.glob == "src/**"
+        clock.advance(59)
+        await ledger.execute(
+            "worker:desktop", "lane_update", "beat", {"lane": "a", "waiting_on": "", "item": "#1"}
+        )
+        clock.advance(1)
+        assert await runner.tick_if_due()
+        assert not await items(ledger, WORKER_STOPPED.name)
+
+
+@pytest.mark.parametrize("worker", ["desktop", "relay"])
+async def test_pickup_allows_live_completion_but_prevents_lease_replay(
+    tmp_path: Path, worker: str
+) -> None:
+    clock = FixedClock()
+    async with project(tmp_path, clock, bridged=True) as ledger:
+        await start(ledger, worker)
+        row = await send(ledger)
+        if worker == "desktop":
+            assert await runtime(ledger, clock).run_one_action()
+        first = await lease(ledger, worker, "same")
+        assert first
+        clock.advance(5)
+        replay = await lease(ledger, worker, "same")
+        assert replay
+        assert replay["act_id"] == first["act_id"]
+        if worker == "relay":
+            assert replay["lease_seconds"] == 55
+        await ledger.execute(
+            f"worker:{worker}", "pickup", "picked", {"message": row.message, "lane": "a"}
+        )
+        assert await lease(ledger, worker, "same") is None
+        role, command = (
+            ("drain", "outbox_done") if worker == "desktop" else ("bridge", "bridge_done")
+        )
+        result = await ledger.execute(role, command, "done", {"act_id": first["act_id"]})
+        assert result.result["state"] == "done"
+        assert (await stored(ledger, row.message)).attempts == 1
+
+
+async def test_local_sender_defers_to_live_bridge_lease(tmp_path: Path) -> None:
+    clock = FixedClock()
+    calls: list[str] = []
+
+    async def relay(action: Action) -> None:
+        calls.append(action.key)
+
+    async with project(tmp_path, clock, bridged=True) as ledger:
+        await start(ledger, "relay")
+        row = await send(ledger)
+        assert await lease(ledger, "relay", "first")
+    async with project(tmp_path, clock) as ledger:
+        clock.advance(10)
+        await tick(ledger)
+        runner = runtime(ledger, clock, {SWITCHBOARD_SEND: relay})
+        assert not await runner.run_one_action()
+        assert not calls
+        clock.advance(51)
+        assert await runner.run_one_action()
+        assert calls == [row.action_key]
+
+
+async def test_deliver_after_a_blocked_first_attempt_recovers(tmp_path: Path) -> None:
+    clock = FixedClock()
+    async with project(tmp_path, clock) as ledger:
+        await start(ledger)
+        row = await send(ledger)
+        await ledger.execute(
+            "orchestrator", "worker_status", "stop", {"lane": "a", "status": "safety_stop"}
+        )
+        runner = runtime(ledger, clock)
+        assert await runner.run_one_action()
+        clock.advance(10)
+        await tick(ledger)
+        assert not await lease(ledger, "desktop", "blocked")
+        await ledger.execute(
+            "orchestrator", "worker_status", "recover", {"lane": "a", "status": "recovered"}
+        )
+        clock.advance(5)
+        await tick(ledger)
+        assert await runner.run_one_action()
+        current = await lease(ledger, "desktop", "next")
+        assert current
+        assert current["action_key"] == row.action_key
+
+
+async def test_removing_settings_retires_gaps_but_preserves_explicit_stops_and_misses(
+    tmp_path: Path,
+) -> None:
+    from test_trigger_actions import open_ledger
+
+    clock = FixedClock()
+    async with project(tmp_path, clock, policy=replace(POLICY, heartbeat=GAP)) as ledger:
+        await start(ledger)
+        await start(ledger, "relay", "b", "#2")
+        await send(ledger)
+        await ledger.execute(
+            "orchestrator", "worker_status", "stop", {"lane": "b", "status": "safety_stop"}
+        )
+        runner = runtime(ledger, clock)
+        clock.advance(60)
+        assert await runner.tick_if_due()
+        assert len(await items(ledger, WORKER_STOPPED.name)) == 2
+    async with open_ledger(tmp_path, clock) as ledger:
+        await ledger.initialize_overlaps()
+        [miss] = await items(ledger)
+        await ledger.execute("orchestrator", "ack", "miss", {"item": miss.id})
+        [stop] = await items(ledger, WORKER_STOPPED.name)
+        assert stop.context["reason"] == "safety_stop"
+        assert not await ledger.run("system", lambda uow: uow.pickups.monitors())
+        await ledger.execute("orchestrator", "ack", "stop", {"item": stop.id})
+
+
+async def test_settling_archive_retires_stop_without_waiting_for_tick(tmp_path: Path) -> None:
+    from test_checklist_lifecycle import LANE, STEPS, prepare
+    from test_trigger_actions import pull
+
+    async with project(tmp_path, FixedClock(), policy=replace(POLICY, heartbeat=GAP)) as ledger:
+        await prepare(ledger, STEPS)
+        await pull(ledger, 1)
+        await ledger.execute(
+            "orchestrator", "worker_status", "stop", {"lane": LANE, "status": "crash"}
+        )
+        assert len(await items(ledger, WORKER_STOPPED.name)) == 1
+        await ledger.execute(
+            "orchestrator", "lane_archive_settle", "settled", {"lane": LANE, "reason": "obsolete"}
+        )
+        assert not await items(ledger, WORKER_STOPPED.name)
+        assert not await ledger.run("system", lambda uow: uow.pickups.monitors())
+
+
+async def test_losing_last_assignment_retires_gap_without_waiting_for_tick(tmp_path: Path) -> None:
+    from plotroom.core.lanes import save_lane_items
+    from plotroom.core.unit_of_work import UnitOfWork
+
+    async def release_last(uow: UnitOfWork) -> None:
+        lane = await uow.find_lane("a")
+        assert lane is not None
+        await save_lane_items(uow, lane, ())
+
+    clock = FixedClock()
+    async with project(tmp_path, clock, policy=replace(POLICY, heartbeat=GAP)) as ledger:
+        await start(ledger)
+        runner = runtime(ledger, clock)
+        clock.advance(60)
+        assert await runner.tick_if_due()
+        assert len(await items(ledger, WORKER_STOPPED.name)) == 1
+        await ledger.run("system", release_last)
+        assert not await items(ledger, WORKER_STOPPED.name)
+        assert not await ledger.run("system", lambda uow: uow.pickups.monitors())

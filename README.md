@@ -323,6 +323,9 @@ published separately, so the version it runs can be behind the latest release.
 - [Quiet claim review](docs/tools.md#review-quiet-claims) is opt-in per project. Worker reports,
   branch activity and open PRs protect work. Only the owner or orchestrator can confirm release.
   Fixture checks cover the feature. Live verification is pending.
+- [Urgent pickup and worker monitoring](docs/tools.md#track-urgent-pickup) are opt-in per
+  project. Plotroom retries delivery under one key and alerts the orchestrator about missed
+  deadlines and stopped workers. Only the orchestrator can reassign work. Live verification is pending.
 - [Textual conflict advice](docs/features.md#textual-conflict-advice) is opt-in per project.
   A local Git mirror lets lanes see conflicting PRs and learn when to merge the updated default
   branch. Fixture checks cover the feature. Live verification is pending.

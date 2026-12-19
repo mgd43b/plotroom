@@ -3,14 +3,14 @@ title: Track urgent pickup and stopped workers
 type: feature
 ticket: 93
 created: '2026-12-19'
-status: in-progress
+status: built
 baseline_revision: '614d52062e5998e67a943f080beb2725a13296eb'
 route: full
 route_source: auto
 risk: high
 review: quick
 review_source: pinned
-lenses_ran: []
+lenses_ran: [quick, adversarial]
 review_loop_iteration: 0
 context: [AGENTS.md, _bmad-output/initiative-a-larger-setup/tickets/epic-lane-activity/tickets/story-track-urgent-pickup-and-stopped-workers.md, _bmad-output/initiative-a-larger-setup/tickets/epic-lane-activity/epic-lane-activity.md, _bmad-output/initiative-a-larger-setup/initiative-a-larger-setup.md, _bmad-output/initiative-a-larger-setup/tickets/write-list-2026-12-19-a-larger-setup.md]
 ---
@@ -49,9 +49,9 @@ Paths under src/plotroom unless stated otherwise.
 ## Tasks & Acceptance
 
 - [x] First pass only until the coordinator hands off story 94. Start with failing fake-clock tests in tests/test_pickup*.py. Build isolated new core/pickup*.py modules and fixtures for the matrix. Exercise real domain code and both channel doubles as far as possible. Stop at the handoff gate, reporting remaining integration. Leave all existing files, shared paths and migrations untouched. No commits, remote operations, daemon, user config or private details. Use temporary directories.
-- [ ] After the coordinator confirms 94 and the parent merges main, add SQLite persistence in adapters/store_sqlite/pickup_sql.py, ports/store.py and store wiring. Chain the migration from current head. Test backup and upgrade in tests/test_migrations.py.
-- [ ] Wire opt-in project policy, typed orchestrator urgent send, worker pickup and structured stop reports in app/{config,serve}.py, core/{catalog,ledger,unit_of_work,lanes}.py and adapters/mcp/server.py. Exercise both MCP transports.
-- [ ] Connect ticks and existing send paths, including pending and expired leases. Add replay, transfer and unrelated release checks. Update README.md, docs/{tools,lane-merge-notices}.md with settings and migration, and story status fields only.
+- [x] After the coordinator confirms 94 and the parent merges main, add SQLite persistence in adapters/store_sqlite/pickup_sql.py, ports/store.py and store wiring. Chain the migration from current head. Test backup and upgrade in tests/test_migrations.py.
+- [x] Wire opt-in project policy, typed orchestrator urgent send, worker pickup and structured stop reports in app/{config,serve}.py, core/{catalog,ledger,unit_of_work,lanes}.py and adapters/mcp/server.py. Exercise both MCP transports.
+- [x] Connect ticks and existing send paths, including pending and expired leases. Add replay, transfer and unrelated release checks. Update README.md, docs/{tools,lane-merge-notices}.md with settings and migration, and story status fields only.
 
 ### Acceptance
 
@@ -69,9 +69,28 @@ An explicit crash or safety stop requires an explicit recovery. A heartbeat can 
 
 The test harness temporarily registers the commands and carries pickup rows between ledger opens. The separate pickup_sql fixture uses temporary tables to verify persistence. Replace that fixture schema with the actual migration and move the command and queue wiring into the same writer transaction after handoff. Check the attempt limit at each lease, including expiry, and guard pending work when settings change. Test both MCP transports and review the complete diff before pushing.
 
+After the handoff, merged main with the train revision and added 0036 on 0035. The project pickup table supplies the deadline, retry limit, retry interval and optional heartbeat window. Real commands now save the pickup with the causing receipt. Both channels check the assignment before giving out an attempt. The SQLite writer reopens completed deliveries under the same key. The default configuration keeps all three tools disabled.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+Both reviews traced the project writer, delivery adapters and board projections. All twelve reports led to patches, including five overlapping findings. Nothing was deferred.
+
+| Review | Verdict | Evidence and correction |
+|---|---|---|
+| Quick | High | A blocked first attempt had no retry time. Include uncharged rows on later deadline sweeps. |
+| Quick | High | A local relay could send during a bridge lease after restart. Defer while its expiry is in the future. |
+| Quick | Medium | Pickup invalidated a sender's current lease. Keep a live lease valid for completion only. |
+| Quick | Medium | Removing the policy hid the item kinds from ack. Register historical alert kinds independently of the tools. |
+| Quick | Medium | Removing the heartbeat window or final item stranded a gap. Clear ineligible gaps and baselines. |
+| Quick | Medium | Settlement bypassed cleanup on ordinary archive. Both paths now retire the episode when saving the archived lane. |
+| Adversarial | High | A safety stop lasting past the deadline prevented recovery of an unsent message. Exercise delivery after explicit recovery. |
+| Adversarial | High | Bridge to local failover ignored the original lease. Verify that the local handler sees no attempt until expiry. |
+| Adversarial | High | Replaying a lease request returned stale work and renewed the apparent duration. Revalidate the current assignment, pickup, lease and remaining time. |
+| Adversarial | Medium | Early pickup made bridge completion fail. Exercise pickup before completion on both channels. |
+| Adversarial | Medium | Persisted alerts became unmanageable after disabling pickup. Verify ack after reopening with no policy. |
+| Adversarial | Medium | A lane without work could never report a fresh heartbeat. Exercise removal of the final assignment and preserve explicit stops until recovery or archive. |
 
 ## Verification
 
@@ -79,3 +98,5 @@ First pass on Python 3.14.10 passed 24 focused tests, Ruff lint and formatting, 
 
 - First pass only, run targeted tests via uv run --frozen python -m pytest -q tests/test_pickup*.py and Ruff and Pyright on new files.
 - After integration run uv run --frozen python -m pytest -n 4 -q, Ruff lint and format checks, Pyright, core dependency and diff checks. Adversarial review before PR. Live comparison belongs to the verification lane after release.
+
+The integrated suite passed all 3,825 tests on Python 3.14.10, including 45 pickup cases and the 0035 backup and upgrade. Both MCP transports passed. Ruff lint and formatting, Pyright with Python targets 3.14 and 3.15, the core dependency check and the diff check passed. The first integration runs exposed a catalog signature change and monitor cleanup accessing a table during historical fixture setup. Registration now happens separately and inactive monitoring leaves the earlier schema alone. Live verification remains with the verification lane.

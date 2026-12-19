@@ -17,6 +17,7 @@ from plotroom.core.actions import Action
 from plotroom.core.bridge import record_inbound
 from plotroom.core.lanes import holds_lane
 from plotroom.core.ledger import Ledger
+from plotroom.core.pickup import URGENT_PREFIX, current_delivery
 from plotroom.core.unit_of_work import UnitOfWork
 
 log = logging.getLogger("plotroom.switchboard")
@@ -111,6 +112,8 @@ class Switchboard:
             return
 
         async def submit_if_current(uow: UnitOfWork) -> None:
+            if action.key.startswith(URGENT_PREFIX) and not await current_delivery(uow, action.key):
+                return
             if isinstance(worker, str) and await holds_lane(uow, worker, lane):
                 async with asyncio.timeout(PINNED_SEND_TIMEOUT_SECONDS):
                     await submit()
