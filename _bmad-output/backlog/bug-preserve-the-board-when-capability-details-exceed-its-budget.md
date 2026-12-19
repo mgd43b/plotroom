@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "539"
 remote: "https://github.com/mgd43b/plotroom/issues/539"
-tracker_status: backlog
+tracker_status: review
 ---
 
 # Preserve the board when capability details exceed its budget

@@ -175,23 +175,34 @@ def render_snapshot(
             summary["error"] = github_error
         board["github"] = summary
     page: list[dict[str, Any]] = []
+    capabilities = github.capabilities if github else None
+    first = lane_details[lane_offset] if lane_details and lane_offset < len(lane_details) else None
     if lane_details:
         board["lane_details"] = page
-        if lane_offset < len(lane_details):
-            board["next_lane_offset"] = lane_offset
+        if first:
+            if capabilities is None:
+                board["next_lane_offset"] = lane_offset
+            else:
+                # Reserve the first identity and the outgoing offset before optional detail.
+                if lane_offset + 1 < len(lane_details):
+                    board["next_lane_offset"] = lane_offset + 1
+                page.append({"id": first.id, "details_omitted": True})
     if freeze_reason is not None:
-        board["freezes"] = {"deploy": {"reason": freeze_reason}}
-        if not _fits(board, budget):
-            board["freezes"] = {"deploy": {"reason_omitted": True}}
+        _add_freeze(board, freeze_reason, budget)
+    if capabilities is not None and not _fits(board, budget):
+        board["github"]["capabilities"] = {
+            "failed_operations": len(capabilities["failures"]),
+            "details_omitted": True,
+        }
+        if freeze_reason is not None:
+            _add_freeze(board, freeze_reason, budget)
     if not _fits(board, budget):
         raise LedgerError("unavailable", "snapshot summary exceeds the configured token budget")
+    if first and not page:
+        page.append({"id": first.id, "details_omitted": True})
     if github is not None and github.failing:
-        first_lane = lane_details[lane_offset : lane_offset + 1] if lane_details else []
-        _add_failing(board, github.failing, page, first_lane, budget)
+        _add_failing(board, github.failing, budget)
     if github is not None and github.poll is not None:
-        # Preserve the board and a minimal first lane even on a very small token budget.
-        if lane_details and lane_offset < len(lane_details):
-            page.append({"id": lane_details[lane_offset].id, "details_omitted": True})
         summary = board["github"]
         summary["poll"] = github.poll
         if not _fits(board, budget):
@@ -202,10 +213,13 @@ def render_snapshot(
             }
             if not _fits(board, budget):
                 del summary["poll"]
-        page.clear()
+    page.clear()
     if lane_details:
         for index, lane in enumerate(lane_details[lane_offset:], start=lane_offset):
-            board["next_lane_offset"] = index + 1
+            if capabilities is not None and index + 1 == len(lane_details):
+                board.pop("next_lane_offset", None)
+            else:
+                board["next_lane_offset"] = index + 1
             if not _add(board, page, lane.render(), budget) and not _add(
                 board, page, {"id": lane.id, "details_omitted": True}, budget
             ):
@@ -234,11 +248,15 @@ def render_snapshot(
     return board
 
 
+def _add_freeze(board: dict[str, Any], reason: str, budget: int) -> None:
+    board["freezes"] = {"deploy": {"reason": reason}}
+    if not _fits(board, budget):
+        board["freezes"] = {"deploy": {"reason_omitted": True}}
+
+
 def _add_failing(
     board: dict[str, Any],
     entries: tuple[dict[str, Any], ...],
-    page: list[dict[str, Any]],
-    first_lane: list[Lane],
     budget: int,
 ) -> None:
     """List the failing reads of the default branch ahead of lanes and items.
@@ -249,14 +267,12 @@ def _add_failing(
     summary = cast("dict[str, Any]", board["github"])
     listed: list[dict[str, Any]] = []
     summary["failing"] = listed
-    page.extend({"id": lane.id, "details_omitted": True} for lane in first_lane)
     for entry in entries:
         _add(board, listed, {"resource": entry["resource"], "since": entry["since"]}, budget)
     for index, (entry, short) in enumerate(zip(entries, list(listed), strict=False)):
         listed[index] = entry
         if not _fits(board, budget):
             listed[index] = short
-    page.clear()
     if not listed:
         del summary["failing"]
 
