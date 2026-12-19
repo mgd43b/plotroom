@@ -15,13 +15,21 @@ from plotroom.adapters.github.read import GitHubReadClient, Row, number, obj, ro
 from plotroom.core.events import NewEvent
 from plotroom.core.github import FetchCursor
 from plotroom.core.lanes import infer_lane
-from plotroom.core.reports import DEPLOY_STATES, DEPLOY_STATUS, deploy_fields, validate_report_sha
+from plotroom.core.reports import (
+    DEPLOY_STATUS,
+    GITHUB_DEPLOY_STATES,
+    deploy_fields,
+    validate_report_sha,
+)
 
 if TYPE_CHECKING:
     from plotroom.core.ledger import Ledger
     from plotroom.core.unit_of_work import UnitOfWork
 
 log = logging.getLogger("plotroom.github")
+# DeploymentState includes lifecycle values that are not DeploymentStatusState events.
+_DEPLOYMENT_ONLY = {"abandoned", "active", "destroyed"}
+_STATUS_NAMES = {state.upper(): state for state in GITHUB_DEPLOY_STATES | _DEPLOYMENT_ONLY}
 DEPLOYMENTS = "deployments"
 _PENDING_DEPLOYMENTS = "deployment_pending"
 _HEAD_DEPLOYMENTS = 2
@@ -44,10 +52,14 @@ class _Rejects:
     def __init__(self) -> None:
         self._counts: Counter[tuple[str, str]] = Counter()
 
-    def unsupported(self, state: str) -> None:
+    def unsupported(self, state: str, token: str) -> None:
         # Only short enum tokens may reach the log. Reject even short credential prefixes.
-        if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}", state) or re.match(
-            r"gh[pousr]_|github_pat_|bearer|token_|sk-|xox[baprs]-|AKIA", state, re.IGNORECASE
+        if (
+            not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,31}", state)
+            or token in state
+            or re.match(
+                r"gh[pousr]_|github_pat_|bearer|token_|sk-|xox[baprs]-|AKIA", state, re.IGNORECASE
+            )
         ):
             state = "<redacted>"
         key = ("deployment status row", f"unsupported deployment state {state}")
@@ -65,7 +77,11 @@ class _Rejects:
     def report(self, extra: dict[str, str]) -> None:
         for (kind, reason), count in self._counts.items():
             log.warning(
-                "GitHub %s was invalid: %s (%d this poll)", kind, reason, count, extra=extra
+                "GitHub %s was invalid: %s (%d this poll)",
+                kind,
+                reason,
+                count,
+                extra=None if reason.startswith("unsupported deployment state ") else extra,
             )
         self._counts.clear()
 
@@ -230,22 +246,25 @@ async def _poll_statuses(
     if branch == sha or branch.startswith("refs/"):
         branch = ""
 
-    def valid_events(statuses: list[Any]) -> list[NewEvent]:
-        events: list[NewEvent] = []
-        for row in statuses:
-            try:
-                status = obj(row)
-                state = string(status["state"])
-                if state not in DEPLOY_STATES:
-                    rejects.unsupported(state)
-                    continue
-                events.append(_status_event(api.repository, deployment, identifier, sha, status))
-            except (KeyError, ValueError, TypeError, OverflowError) as exc:
-                rejects.add("deployment status row", exc)
-        return events
+    def read_event(row: Any) -> NewEvent | None:
+        try:
+            status = obj(row)
+            raw = string(status["state"])
+            state = _STATUS_NAMES.get(raw, raw)
+            if state in _DEPLOYMENT_ONLY:
+                return None
+            if state not in GITHUB_DEPLOY_STATES:
+                rejects.unsupported(raw, token)
+                return None
+            return _status_event(api.repository, deployment, identifier, sha, status, state)
+        except (KeyError, ValueError, TypeError, OverflowError) as exc:
+            rejects.add("deployment status row", exc)
+            return None
 
-    latest = valid_events(recent)
-    events = [*latest, *valid_events(history)]
+    # An unreadable newest row cannot make an older terminal status current.
+    latest = [read_event(row) for row in recent]
+    events = [event for event in latest if event is not None]
+    events.extend(event for row in history if (event := read_event(row)) is not None)
     if events:
         unseen = await ledger.run("system", lambda uow: _unseen(uow, events))
         for event in unseen:
@@ -257,7 +276,7 @@ async def _poll_statuses(
         await ledger.run(
             "system", lambda uow: uow.save_fetch_cursor(api.repository, resource, progress)
         )
-    if latest and latest[0].fields["finished"]:
+    if latest and latest[0] is not None and latest[0].fields["finished"]:
         return None
     environment = deployment.get("environment")
     return {
@@ -271,13 +290,13 @@ async def _poll_statuses(
 
 
 def _status_event(
-    repository: str, deployment: Row, identifier: int, sha: str, status: Row
+    repository: str, deployment: Row, identifier: int, sha: str, status: Row, state: str
 ) -> NewEvent:
     status_id = number(status["id"])
     environment = status.get("environment")
     if environment is None or environment == "":
         environment = deployment["environment"]
-    fields = deploy_fields(string(environment), sha, string(status["state"]))
+    fields = deploy_fields(string(environment), sha, state, github=True)
     return NewEvent(
         "deploy",
         DEPLOY_STATUS,

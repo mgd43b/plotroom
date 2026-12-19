@@ -3,14 +3,14 @@ title: "Identify rejected GitHub deployment status values"
 type: bugfix
 ticket: '115'
 created: '2026-12-19'
-status: in-progress
+status: built
 baseline_revision: 'bd5e2ff6430e1c8e11f3cf8f4d26b531a93d5d10'
 route: oneshot
 route_source: auto
 risk: medium
-review: ''
-review_source: ''
-lenses_ran: []
+review: quick
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: ['AGENTS.md', '_bmad-output/backlog/bug-identify-rejected-github-deployment-status-values.md']
 ---
@@ -35,9 +35,15 @@ The status parser and existing per-poll rejection counter in `adapters/github/de
 
 The diagnostic-only replay of `pending, waiting, future_state, waiting, success` and five unsafe values initially logged one count of eight. After adding per-token grouping, each of two polls reported `waiting` twice, `future_state` once and five redactions. Both valid neighbors appeared once. This confirms the fixture rejection only. The live value remains unknown.
 
+The diagnostic-only commit preceded the state changes. Both enum replays failed against it. Record WAITING as unfinished for GitHub only, ignore the three deployment-only values, and keep following the deployment when its newest row cannot be used. The older rows retain their original IDs and finished flags. See the references and handling table in `docs/features.md`.
+
 ## Plan Change Log
 
 ## Review Triage Log
+
+- High, patched. Redact the request credential even if a short token is embedded in an otherwise safe state. Tests cover exact and embedded echoes.
+- Medium, patched. Retain project metadata for existing validation errors. Value-specific warnings carry only the sanitized token and count.
+- All 13 focused cases passed. No live status data was read.
 
 ## Verification
 

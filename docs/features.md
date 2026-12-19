@@ -241,6 +241,24 @@ body, signature and secret are never logged. `snapshot().github.last_webhook_pol
 process last started a woken poll; it is absent until the first. `/readyz` does not change. How to
 expose the path is under [receive GitHub webhooks](running.md#receive-github-webhooks).
 
+### Deployment status observations
+
+The GitHub reader records [REST statuses](https://docs.github.com/en/rest/deployments/statuses)
+and their [GraphQL equivalents](https://docs.github.com/en/graphql/reference/deployments#deploymentstatusstate)
+in lowercase. Repeated reads of a status ID on the same deployment record one event.
+
+| State in a status row | Effect |
+| --- | --- |
+| `success` | Finished successfully |
+| `failure`, `error`, `inactive` | Finished without recording success |
+| `pending`, `queued`, `in_progress`, `waiting` | Unfinished, including GraphQL `WAITING` |
+| `abandoned`, `active`, `destroyed` | Ignored because they describe the deployment itself |
+| Unknown | Skipped with a per-poll count for each safe token |
+
+Only finished statuses can fire `deploy_finished`. An unreadable or ignored newest row
+keeps the deployment eligible for follow-up. Unsafe tokens are redacted and excess
+distinct values are grouped. The states accepted by worker reports are unchanged.
+
 ## Textual conflict advice
 
 To enable predictions for one project, set `conflict_mirror` in its existing GitHub table.

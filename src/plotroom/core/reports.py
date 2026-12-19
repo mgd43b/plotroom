@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 DEPLOY_STATUS = "deploy.status"
 DEPLOY_FINISHED_STATES = frozenset({"success", "failure", "error", "inactive"})
 DEPLOY_STATES = DEPLOY_FINISHED_STATES | {"pending", "queued", "in_progress"}
+GITHUB_DEPLOY_STATES = DEPLOY_STATES | {"waiting"}
 DEPLOY_ARGS = (FieldSpec("environment", "str"), FieldSpec("sha", "str"), FieldSpec("state", "str"))
 DEPLOY_FIELDS = (
     *DEPLOY_ARGS,
@@ -35,8 +36,10 @@ def validate_report_sha(value: str) -> str:
     return value
 
 
-def deploy_fields(environment: str, sha: str, state: str) -> dict[str, Any]:
-    if state not in DEPLOY_STATES:
+def deploy_fields(
+    environment: str, sha: str, state: str, *, github: bool = False
+) -> dict[str, Any]:
+    if state not in (GITHUB_DEPLOY_STATES if github else DEPLOY_STATES):
         raise ValueError("unsupported deployment state")
     return {
         "environment": validate_deploy_environment(environment),
