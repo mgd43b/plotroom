@@ -95,3 +95,5 @@ A projected merge can precede its SHA or the mirror update. Keep pending links i
 - After release the verification lane records the version and compares the live small setup with the option absent.
 
 Python 3.14 passed 3,683 tests after review, including the 48 focused checks. Ruff lint and formatting, Pyright, dependency checks and diff checks passed. Live verification remains on hold until release.
+
+PR review found one more medium performance issue. A metadata-only save triggered a full scan of cached pairs inside the writer. The regression observed one unnecessary reconciliation before the patch and zero afterward. Reuse the pull projection's prior read and compare only the fields that change pins or ownership. The 295 focused tests, scale trace, Ruff, Pyright and dependency checks passed after this change.

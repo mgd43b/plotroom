@@ -19,6 +19,7 @@ from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.app.config import GitHubConfig, load_config
 from plotroom.app.runtime import ProjectRuntime
 from plotroom.app.serve import Daemon
+from plotroom.core import unit_of_work
 from plotroom.core.catalog import build_catalog
 from plotroom.core.conflicts import BATCH, PAGE
 from plotroom.core.events import LedgerError
@@ -27,6 +28,7 @@ from plotroom.core.github_projection import MAIN, GitHubResource
 from plotroom.core.lane_binding import SessionCheckout
 from plotroom.core.ledger import Ledger
 from plotroom.core.next_items import Item
+from plotroom.core.unit_of_work import UnitOfWork
 from plotroom.ports.conflicts import Candidate, ConflictChecker, Result
 from test_claims_e2e import REPO as PATH_REPO
 from test_claims_e2e import WORKERS, Repository, call, claim
@@ -505,3 +507,43 @@ async def test_summary_wakes_for_a_new_pair_beyond_the_preview(tmp_path: Path) -
         assert updated.context["prs"] == list(range(1, 23))
         assert updated.context["total"] == 11
         assert (await details(ledger, 21))[0]["prs"] == [21, 22]
+
+
+async def test_metadata_refresh_does_not_reconcile_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    original = unit_of_work.reconcile
+
+    async def counted(uow: UnitOfWork, repo: str) -> None:
+        nonlocal calls
+        calls += 1
+        await original(uow, repo)
+
+    async with project(tmp_path, Mirror()) as ledger:
+        await main(ledger)
+        await poll(ledger, pr(1), pr(2))
+        await start(ledger, 2)
+        await ledger.refresh_conflicts()
+        monkeypatch.setattr(unit_of_work, "reconcile", counted)
+
+        async def refresh(uow: UnitOfWork) -> None:
+            current = await uow.pull_request(REPO, 2)
+            lane = await uow.find_lane("lane-2")
+            tip = await uow.github_resource(REPO, MAIN)
+            assert current
+            assert lane
+            assert tip
+            await uow.save_pull_request(replace(current, title="Edited"))
+            await uow.save_pull_request(
+                replace(current, number=99, state="closed"), historical=True
+            )
+            await uow.save_github_resource(REPO, MAIN, "", replace(tip, generation=2))
+            await uow.save_lane(replace(lane, waiting_on="review"))
+
+        await ledger.run("system", refresh)
+        assert calls == 0
+        assert await items(ledger, "textual_conflict", "worker:dev")
+        await poll(ledger, pr(2, head=sha(44)))
+        assert calls == 1
+        assert not await items(ledger, "textual_conflict", "worker:dev")

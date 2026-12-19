@@ -83,6 +83,25 @@ def new_event_id() -> str:
     return f"evt_{uuid.uuid7()}"
 
 
+def _pull_pins(pull: PullRequest) -> tuple[object, ...]:
+    return (
+        pull.state,
+        pull.complete,
+        pull.head_sha,
+        pull.merge_commit_sha,
+        pull.branch,
+        pull.head_repository,
+    )
+
+
+def _tip_pins(main: GitHubResource) -> tuple[object, ...]:
+    return main.complete, main.attributes.get("branch"), main.attributes.get("head_sha")
+
+
+def _lane_routing(lane: Lane) -> tuple[object, ...]:
+    return lane.worker, lane.branch, lane.branch_pattern, lane.pr, lane.state == "archived"
+
+
 class EventExpired(Exception):
     """Evidence expired before its result could be recorded."""
 
@@ -110,6 +129,7 @@ class UnitOfWork:
         self._tx = tx
         self.conflict_repository = conflict_repository
         self._conflicts_changed = False
+        self._read_pulls: dict[int, PullRequest | None] = {}
         self._events = events
         self._clock = clock
         self._role = role
@@ -252,7 +272,11 @@ class UnitOfWork:
         return await self._tx.active_lanes()
 
     async def pull_request(self, repository: str, number: int) -> PullRequest | None:
-        return await self._tx.pull_request(repository, number)
+        pull = await self._tx.pull_request(repository, number)
+        # The projector reads before saving. Reuse that row for pin checks in this transaction.
+        if self.conflict_repository == repository:
+            self._read_pulls[number] = pull
+        return pull
 
     async def open_branch_pull(self, repository: str, branch: str) -> PullRequest | None:
         return await self._tx.open_branch_pull(repository, branch)
@@ -309,15 +333,26 @@ class UnitOfWork:
     async def save_pull_request(
         self, pull: PullRequest, *, historical: bool = False, merge_sha_only: bool = False
     ) -> None:
-        if pull.complete and pull.state == "merged" and not historical:
+        observe = pull.complete and pull.state == "merged" and not historical
+        compare = (
+            not historical
+            and self.conflict_repository == pull.repository
+            and not self._conflicts_changed
+        )
+        prior = None
+        if pull.repository == self.conflict_repository and pull.number in self._read_pulls:
+            prior = self._read_pulls.pop(pull.number)
+        elif observe or compare:
             prior = await self._tx.pull_request(pull.repository, pull.number)
+        if compare and (prior is None or _pull_pins(prior) != _pull_pins(pull)):
+            self._conflicts_changed = True
+        if observe:
             transition = prior is None or prior.state != "merged"
             if transition or (
                 prior is not None and prior.merge_commit_sha != pull.merge_commit_sha
             ):
                 self.merge_observations[pull.number] = (pull, transition)
         await self._tx.save_pull_request(pull)
-        self._conflicts_changed = True
         if not merge_sha_only:
             self.merge_pull_numbers.add(pull.number)
             self.all_merge_pulls = True  # branch membership may change the first PR on a lane
@@ -349,6 +384,13 @@ class UnitOfWork:
     async def save_github_resource(
         self, repository: str, resource: str, scope: str, result: GitHubResource
     ) -> None:
+        if (
+            resource == MAIN
+            and self.conflict_repository == repository
+            and not self._conflicts_changed
+        ):
+            old = await self._tx.github_resource(repository, resource, scope)
+            self._conflicts_changed = old is None or _tip_pins(old) != _tip_pins(result)
         await self._tx.save_github_resource(repository, resource, scope, result)
         if self._search is not None and result.complete:
             if resource == COMMENTS:
@@ -360,8 +402,6 @@ class UnitOfWork:
                 if pull is not None and (record := pull_text_record(pull, result)) is not None:
                     # Accepted list observations own the live text, including same-version edits.
                     await self.index_search_record(record, only_if_absent=True)
-        if resource == MAIN:
-            self._conflicts_changed = True
         if resource in (MAIN, MAIN_CI):
             self.all_merge_pulls = True
         elif resource in (CHECKS, COMMIT_STATUSES):
@@ -430,8 +470,10 @@ class UnitOfWork:
         await self._tx.save_fetch_retry(repository, resource, retry)
 
     async def save_lane(self, lane: Lane) -> None:
+        if self.conflict_repository and not self._conflicts_changed:
+            old = await self._tx.find_lane(lane.id)
+            self._conflicts_changed = old is None or _lane_routing(old) != _lane_routing(lane)
         await self._tx.save_lane(lane)
-        self._conflicts_changed = True
         self.all_merge_pulls = True
 
     async def _settlements(self, lane: str) -> dict[int | str, dict[str, str]]:
