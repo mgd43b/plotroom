@@ -5,25 +5,45 @@ import json
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from plotroom.adapters.store_sqlite import asks_sql, github_sql, human_queue_sql, search_sql
+from plotroom.adapters.store_sqlite import (
+    github_sql,
+    search_sql,
+)
 from plotroom.core.github import PullRequest
 from plotroom.core.github_projection import PULL_TEXT
 from plotroom.core.search_sources import (
-    ask_record,
     comment_record,
-    decision_record,
     pull_body_record,
     pull_text_record,
 )
-from plotroom.ports.search import BackfillPage, BackfillPosition, BackfillSource, SearchRecord
+from plotroom.ports.search import (
+    ASK_KIND,
+    DECISION_KIND,
+    BackfillPage,
+    BackfillPosition,
+    BackfillSource,
+    SearchRecord,
+)
 
 _POSITION = text("SELECT value FROM project_meta WHERE key = :key")
 _SAVE_POSITION = text("""
     INSERT INTO project_meta (key, value) VALUES (:key, :value)
     ON CONFLICT (key) DO UPDATE SET value = excluded.value
 """)
-_DECISIONS = text("SELECT * FROM decisions WHERE id > :after ORDER BY id LIMIT :limit")
-_ASKS = text("SELECT * FROM human_asks WHERE id > :after ORDER BY id LIMIT :limit")
+# Page copies and references under one checkpoint per private kind. Semantic
+# search is ready as soon as that kind has been backfilled, even on upgrade.
+_DECISIONS = text("""
+    SELECT id, exact_words AS body FROM decisions WHERE id > :after
+    UNION ALL
+    SELECT id, entry_id FROM decision_log_refs WHERE kind = 'decision' AND id > :after
+    ORDER BY id LIMIT :limit
+""")
+_ASKS = text("""
+    SELECT id, text AS body FROM human_asks WHERE id > :after
+    UNION ALL
+    SELECT id, entry_id FROM decision_log_refs WHERE kind = 'ask' AND id > :after
+    ORDER BY id LIMIT :limit
+""")
 _COMMENTS = text("""
     SELECT * FROM github_resources
     WHERE resource = 'issue_comments' AND (repository, scope) > (:repository, :scope)
@@ -81,11 +101,8 @@ async def read_page(
         query = _DECISIONS if source == BackfillSource.DECISIONS else _ASKS
         params = {"after": after[0] if after else "", "limit": limit}
         rows = (await connection.execute(query, params)).all()
-        records = (
-            tuple(decision_record(human_queue_sql.decision_from_row(row)) for row in rows)
-            if source == BackfillSource.DECISIONS
-            else tuple(ask_record(asks_sql.ask_from_row(row)) for row in rows)
-        )
+        kind = DECISION_KIND if source == BackfillSource.DECISIONS else ASK_KIND
+        records = tuple(SearchRecord(kind, row.id, row.body) for row in rows)
         return BackfillPage((rows[-1].id,) if rows else None, records)
     if source == BackfillSource.COMMENTS:
         repository, scope = after or ("", "")

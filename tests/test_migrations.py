@@ -1568,3 +1568,43 @@ async def test_remote_jobs_upgrade_preserves_unmanaged_run(tmp_path: Path) -> No
                     assert not db.execute("SELECT * FROM remote_cancels").fetchall()
     finally:
         await store.close()
+
+
+async def test_decision_log_upgrade_preserves_full_copies_and_pending_ask(tmp_path: Path) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-log", "0038"))
+    store = SqliteStore("demo", tmp_path)
+    words = "  Café\r\nChoice A  "
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute(
+                """INSERT INTO decisions VALUES (
+                    'dec_old', 'human', ?, '{"kind":"chat","ref":"turn"}', '[]', '[]',
+                    '2026-11-22T12:00:00Z')""",
+                (words,),
+            )
+            db.execute(
+                """INSERT INTO human_asks VALUES (
+                    'ask_old', 'fixture/repo', 1, ?, '["A","B"]', 10,
+                    '2026-11-22T12:00:00Z', '2026-11-22T12:00:00Z', NULL)""",
+                (words,),
+            )
+        await store.migrate()
+        [backup] = (tmp_path / "migration-backups").glob("demo.db.pre-migration-*.bak")
+        for path in (backup, store.path):
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT exact_words FROM decisions").fetchall() == [(words,)]
+                assert db.execute("SELECT text, settled_by FROM human_asks").fetchall() == [
+                    (words, None)
+                ]
+                assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
+                    "0038" if path == backup else head_revision(),
+                )
+                if path == backup:
+                    assert not db.execute(
+                        "SELECT name FROM sqlite_master WHERE name='decision_log_refs'"
+                    ).fetchall()
+                else:
+                    assert not db.execute("SELECT * FROM decision_log_refs").fetchall()
+    finally:
+        await store.close()

@@ -443,6 +443,7 @@ class Daemon:
                 backup=self._backup_project if config.backup_dir is not None else None,
                 bridge_enabled=any(relay.via_bridge for relay in config.switchboards.values()),
                 evidence_enabled=bool(config.evidence),
+                decision_log_projects=frozenset(config.decision_logs),
                 remote_jobs_enabled=bool(config.remote_jobs),
                 pickup_enabled=bool(config.pickup),
                 trains_enabled=any(project.train_limits for project in config.github.values()),
@@ -643,6 +644,7 @@ class Daemon:
             image_jobs=github.image_jobs if github is not None else (),
             lane_idle_minutes=self._config.lane_idle_minutes,
             human_login=human_login,
+            decision_log=self._config.decision_logs.get(project_id),
             check_openrouter_cap=router_meter.verify_cap if router_meter is not None else None,
             openrouter_bindings={
                 run: binding.reservation for run, binding in openrouter_runs.items()

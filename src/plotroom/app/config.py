@@ -28,6 +28,7 @@ from plotroom.adapters.github.ticket_tree import validate_tree_path
 from plotroom.adapters.github.webhook import webhook_secret_name
 from plotroom.adapters.openrouter import OpenRouterRun
 from plotroom.core.briefs import BriefSettings
+from plotroom.core.decision_log import validate_pattern
 from plotroom.core.events import LedgerError, format_time
 from plotroom.core.evidence import EvidencePolicy
 from plotroom.core.github import valid_git_sha
@@ -188,6 +189,7 @@ class Config:
     delivery_routes: Mapping[str, Mapping[str, DeliveryRoute]] = field(default_factory=lambda: {})
     routes: Mapping[str, Mapping[str, str]] = field(default_factory=lambda: {})
     briefs: Mapping[str, BriefSettings] = field(default_factory=lambda: {})
+    decision_logs: Mapping[str, str] = field(default_factory=lambda: {})
     human_logins: Mapping[str, str] = field(default_factory=lambda: {})
     ask_stale_days: Mapping[str, int] = field(default_factory=lambda: {})
     embedders: Mapping[str, EmbedderConfig] = field(default_factory=lambda: {})
@@ -306,6 +308,7 @@ def load_config(
         openrouter_runs=_openrouter_runs(projects, raw.get("projects"), base),
         delivery_routes=_delivery_routes(projects, switchboards, worker_sessions, drain_sessions),
         routes=_routes(projects, raw.get("projects")),
+        decision_logs=_decision_logs(projects, raw.get("projects")),
         human_logins=_human_logins(projects, raw.get("projects")),
         ask_stale_days=_ask_stale_days(projects, raw.get("projects")),
         wait_cap=_integer("wait_cap", raw.get("wait_cap", 240), minimum=1),
@@ -429,6 +432,22 @@ def _drain_sessions(projects: tuple[str, ...], table: Any) -> dict[str, str]:
                 f"projects.{project_id}.drain_session", project["drain_session"]
             )
     return sessions
+
+
+def _decision_logs(projects: tuple[str, ...], table: Any) -> dict[str, str]:
+    entries = cast("dict[str, dict[str, Any]]", table if isinstance(table, dict) else {})
+    configured: dict[str, str] = {}
+    for project in projects:
+        settings = entries.get(project, {})
+        if "decision_log" in settings:
+            pattern = settings["decision_log"]
+            if not isinstance(pattern, str):
+                raise ConfigError(f"projects.{project}.decision_log must be a string")
+            try:
+                configured[project] = validate_pattern(pattern)
+            except ValueError as exc:
+                raise ConfigError(f"projects.{project}.{exc}") from None
+    return configured
 
 
 def _human_logins(projects: tuple[str, ...], table: Any) -> dict[str, str]:

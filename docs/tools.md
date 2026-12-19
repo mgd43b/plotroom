@@ -285,6 +285,44 @@ the caller's role, and anything not allowed is refused with `forbidden`. The obs
 `snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
 `merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.
 
+## Link an external decision log
+
+Full copies are the default. To let the orchestrator record a pointer instead, set one
+pattern in the project table and restart Plotroom.
+
+```toml
+[projects.demo]
+decision_log = "https://example.org/decisions/{entry_id}"
+```
+
+A file path such as `decisions/{entry_id}.md` works too. Use one literal `{entry_id}` in
+the path or HTTPS fragment. Plotroom substitutes the ID and stores the resulting location.
+It never opens the file or fetches the URL. Use a fixed host and omit credentials, query
+strings, percent escapes, backslashes and parent directory segments. IDs start with an ASCII
+letter or digit and allow letters, digits, dots, underscores and hyphens, up to 128 characters.
+
+```text
+decide(reference={"entry_id": "D-42"}, request_id="log-decision-42")
+ask(reference={"entry_id": "Q-7", "posted_at": "2026-12-19T12:00:00Z", "option_count": 2},
+    request_id="log-ask-7")
+```
+
+Send only `reference` and `request_id`. Use a new request ID for a new entry. Retries and
+the `decisions` and `asks` lists retain the original locator even after a pattern change.
+A row with `mode="reference"` and `verified=false` records who saved the pointer and when.
+It cannot establish approval, govern a ticket, satisfy a decision goal or settle an ask.
+A full-copy decision can settle a referenced ask using its `ask_id`.
+
+For asks, `posted_at` (RFC 3339 with a time zone) and `option_count` (a nonnegative integer)
+are optional. Plotroom reports omitted fields in `missing`. It flags stale asks only with a
+posting time and optionless asks only with a zero count. Without a comment, `ask_buried` and
+`ask_orphaned` are unavailable. Removing the setting disables new references and pauses their
+age checks. Existing records remain readable.
+
+**Ledger upgrade.** On startup Plotroom backs up an existing ledger before applying revision
+`0039` after `0038`. The new table starts empty. Existing copies, citations and pending asks
+stay in place. No setting is required to keep using full copies.
+
 ## Track work-item evidence
 
 With [evidence enabled](features.md#work-item-evidence), use the configured read-only

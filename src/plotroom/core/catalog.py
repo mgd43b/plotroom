@@ -59,7 +59,7 @@ from plotroom.core.evidence import (
 )
 from plotroom.core.github import PR_FIELDS, PR_KINDS
 from plotroom.core.github_projection import GITHUB_FIELDS, REPOSITORY
-from plotroom.core.human_queue import DECISION_FIELDS, decide
+from plotroom.core.human_queue import DECISION_FIELDS, decide, with_reference
 from plotroom.core.intake import (
     CLAUDE_APPENDERS,
     INBOUND_MESSAGE,
@@ -156,6 +156,7 @@ class Catalog:
     workers: frozenset[str] = frozenset()
     shared_workers: frozenset[str] = frozenset()  # one token, many sessions: scoped by branch
     read_roles: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
+    decision_log_enabled: bool = False
     remote_jobs: frozenset[JobTarget] = frozenset()
     pickup: PickupSettings | None = None
     evidence: EvidencePolicy | None = None
@@ -177,6 +178,7 @@ def build_catalog(
     shared_workers: frozenset[str] = frozenset(),
     github_repository: str | None = None,
     human_login: str | None = None,
+    decision_log: str | None = None,
     delivery_routes: Mapping[str, DeliveryRoute] | None = None,
     image_jobs: tuple[str, ...] = (),
     lane_idle_minutes: int = 15,
@@ -191,6 +193,7 @@ def build_catalog(
         events,
         CommandRegistry(events),
         trigger_leaves=leaves,
+        decision_log_enabled=decision_log is not None,
         workers=workers,
         shared_workers=shared_workers,
         read_roles={BRIEF: frozenset({"orchestrator"})},
@@ -354,23 +357,31 @@ def build_catalog(
     for item_kind in ASK_ITEMS:
         catalog.register_item(item_kind)
     catalog.commands.register(
-        Command(
-            "ask",
-            (
-                FieldSpec("issue", "int"),
-                FieldSpec("text", "str"),
-                FieldSpec("options", "array"),
-                FieldSpec("comment_id", "int"),
+        with_reference(
+            Command(
+                "ask",
+                (
+                    FieldSpec("issue", "int"),
+                    FieldSpec("text", "str"),
+                    FieldSpec("options", "array"),
+                    FieldSpec("comment_id", "int"),
+                ),
+                partial(record_ask, repository=github_repository),
             ),
-            partial(record_ask, repository=github_repository),
+            "ask",
+            decision_log,
         ),
         rules=orchestrator,
     )
     catalog.commands.register(
-        Command(
-            "decide",
-            DECISION_FIELDS,
-            partial(decide, repository=github_repository, human_login=human_login),
+        with_reference(
+            Command(
+                "decide",
+                DECISION_FIELDS,
+                partial(decide, repository=github_repository, human_login=human_login),
+            ),
+            "decision",
+            decision_log,
         ),
         rules=orchestrator,
     )

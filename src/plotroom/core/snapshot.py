@@ -9,6 +9,7 @@ from dataclasses import asdict
 from typing import Any, cast
 
 from plotroom.core.claims import OVERLAP_KINDS, Claim
+from plotroom.core.decision_log import REFERENCE_PREFIXES
 from plotroom.core.envelope import ok
 from plotroom.core.events import LedgerError
 from plotroom.core.github import GITHUB_AS_OF_IS, GitHubSummary
@@ -77,7 +78,9 @@ def render_search(page: SearchPage, budget: int) -> dict[str, Any]:
         raise LedgerError("unavailable", "search reply exceeds the configured token budget")
     for hit in page.hits:
         data["omitted"] = page.total - len(hits) - 1
-        row = {"id": hit.id, "kind": hit.kind, "excerpt": hit.excerpt}
+        row: dict[str, Any] = {"id": hit.id, "kind": hit.kind, "excerpt": hit.excerpt}
+        if hit.kind in REFERENCE_PREFIXES and hit.id.startswith(REFERENCE_PREFIXES[hit.kind]):
+            row.update(mode="reference", verified=False)
         if _add(data, hits, row, budget):
             continue
         if not hits:

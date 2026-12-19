@@ -17,6 +17,7 @@ from plotroom.ports.search import (
 
 if TYPE_CHECKING:
     from plotroom.core.ask_checks import Ask
+    from plotroom.core.decision_log import DecisionLogRef
     from plotroom.core.events import Event
     from plotroom.core.github import PullRequest
     from plotroom.core.github_projection import GitHubRecord, GitHubResource
@@ -43,6 +44,11 @@ def event_record(event: Event) -> SearchRecord:
             [body, *(str(event.fields[key]) for key in FLAKE_TEXT_FIELDS if key in event.fields)]
         ).lstrip("\n")
     return SearchRecord(event.kind, event.id, body)
+
+
+def reference_record(ref: DecisionLogRef) -> SearchRecord:
+    # Use the existing private kinds. The destination stays out of search and embeddings.
+    return SearchRecord(ref.kind, ref.id, ref.entry_id)
 
 
 def decision_record(decision: Decision) -> SearchRecord:

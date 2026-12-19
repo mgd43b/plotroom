@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from plotroom.core.asks import settle_asks
-from plotroom.core.commands import CommandError
-from plotroom.core.events import FieldSpec, format_time
+from plotroom.core.commands import Command, CommandError
+from plotroom.core.decision_log import (
+    REFERENCE_PREFIXES,
+    DecisionLogRef,
+    ReferenceKind,
+    make_reference,
+)
+from plotroom.core.events import FieldSpec, format_time, validate_fields
 from plotroom.core.github_projection import projected_comment
 
 if TYPE_CHECKING:
@@ -36,6 +42,25 @@ class Decision:
 
     def render(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def with_reference(command: Command, kind: ReferenceKind, pattern: str | None) -> Command:
+    """Offer a mutually exclusive locator form only in an opted-in project."""
+    if pattern is None:
+        return command
+
+    async def dispatch(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
+        if "reference" not in args:
+            validate_fields(command.args, args, command.name)
+            return await command.handler(uow, args)
+        ref = make_reference(kind, args, pattern=pattern, recorded_by=uow.role, now=uow.now())
+        await uow.insert_reference(ref)
+        return ref.render()
+
+    fields = tuple(replace(arg, required=False) for arg in command.args)
+    return replace(
+        command, args=(*fields, FieldSpec("reference", "object", False)), handler=dispatch
+    )
 
 
 def _text(value: Any, name: str) -> str:
@@ -97,9 +122,11 @@ async def decide(
     governs = [_text(ticket, "governs entry") for ticket in args["governs"]]
     settles = [_text(ask_id, "settles entry") for ask_id in args["settles"]]
     await _verify_evidence(uow, who, exact_words, where_ref, repository, human_login)
-    linked_asks: list[Ask] = []
+    linked_asks: list[Ask | DecisionLogRef] = []
     for ask_id in dict.fromkeys(settles):
         ask = await uow.find_ask(ask_id)
+        if ask is None and ask_id.startswith(REFERENCE_PREFIXES["ask"]):
+            ask = await uow.find_reference_ask(ask_id)
         if ask is None:
             raise CommandError("not_found", f"ask {ask_id!r} was not found")
         if ask.settled_by is not None:

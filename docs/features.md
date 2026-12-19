@@ -966,6 +966,11 @@ predicate unavailable.
 
 ## Local search
 
+For [external log references](tools.md#link-an-external-decision-log), search indexes only the
+entry ID under the private `decision` or `ask` kind. The orchestrator and observer can see
+these hits. IDs beginning with `dec_ref_` or `ask_ref_` identify pointers. Read the locator
+in `decisions` or `asks`. A pointer carries no verified words or approval.
+
 Search uses the project's full-text index by default. A project can also configure an
 embedding endpoint for semantic search. To confirm that one input is too large, the endpoint must
 return HTTP 413 for a single input, with no `Retry-After` header and `error.code` set to

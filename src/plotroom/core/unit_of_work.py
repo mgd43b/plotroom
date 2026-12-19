@@ -20,6 +20,7 @@ from plotroom.core.claim_activity import BranchObservation
 from plotroom.core.claim_release import ClaimPolicy, reconcile_proposals
 from plotroom.core.claims import Claim, reconcile_claim_pairs
 from plotroom.core.conflicts import reconcile
+from plotroom.core.decision_log import DecisionLogRef, reference_conditions
 from plotroom.core.events import (
     AppendResult,
     Event,
@@ -56,6 +57,7 @@ from plotroom.core.search_sources import (
     decision_record,
     pull_body_record,
     pull_text_record,
+    reference_record,
 )
 from plotroom.core.trigger_actions import SEND
 from plotroom.ports.clock import Clock
@@ -184,6 +186,7 @@ class UnitOfWork:
         # The PR whose merge a fresh read confirmed for this command, before the poll saw it.
         self.merge_confirmed_live: int | None = None
         self._ask_repositories: set[str] = set()
+        self._new_reference_asks: list[DecisionLogRef] = []
         self._tick = False
         self._quiet_items = False
         self._quiet_last: dict[str, Item] = {}
@@ -589,6 +592,18 @@ class UnitOfWork:
         if resource == PULL_REQUESTS:
             self.all_merge_pulls = True
 
+    async def insert_reference(self, ref: DecisionLogRef) -> None:
+        await self._tx.insert_reference(ref)
+        await self.index_search_record(reference_record(ref))
+        if ref.kind == "ask":
+            self._new_reference_asks.append(ref)
+
+    async def find_reference_ask(self, ask_id: str) -> DecisionLogRef | None:
+        return await self._tx.find_reference_ask(ask_id)
+
+    async def settle_reference_ask(self, ask_id: str, decision_id: str) -> None:
+        await self._tx.settle_reference_ask(ask_id, decision_id)
+
     async def ask_for_comment(self, repository: str, comment_id: int) -> Ask | None:
         return await self._tx.ask_for_comment(repository, comment_id)
 
@@ -620,10 +635,20 @@ class UnitOfWork:
         return await self._tx.ask_comment_histories(repository, issues)
 
     async def refresh_asks(
-        self, repository: str | None, human_login: str | None, stale_days: int
+        self, repository: str | None, human_login: str | None, stale_days: int, *, references: bool
     ) -> None:
         if repository is not None and (self._tick or repository in self._ask_repositories):
             await reconcile_asks(self, repository, human_login, stale_days)
+        if not references:
+            return
+        refs = await self._tx.pending_reference_asks() if self._tick else self._new_reference_asks
+        for ref in refs:
+            conditions = reference_conditions(ref, now=self.now(), stale_days=stale_days)
+            for kind, applies in conditions.items():
+                if applies is True:
+                    await self.raise_item(kind, ref.id, "orchestrator", {"ask_id": ref.id})
+                elif applies is False:
+                    await self.clear_item(kind, ref.id)
 
     async def save_fetch_retry(
         self, repository: str, resource: str, retry: FetchRetry | None

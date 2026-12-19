@@ -19,6 +19,7 @@ from plotroom.adapters.store_sqlite import (
     claim_activity_sql,
     claims_sql,
     conflicts_sql,
+    decision_log_sql,
     embedding_sql,
     github_sql,
     goals_sql,
@@ -40,6 +41,7 @@ from plotroom.core.ask_checks import Ask, IssueComment
 from plotroom.core.claim_activity import BranchActivity, ItemActivity
 from plotroom.core.claim_release import ClaimEvidence
 from plotroom.core.claims import Claim
+from plotroom.core.decision_log import DecisionLogRef
 from plotroom.core.events import Event
 from plotroom.core.github import FetchCursor, FetchRetry, PullRequest
 from plotroom.core.github_projection import GitHubResource
@@ -575,6 +577,18 @@ class SqliteTransaction:
 
     async def find_trigger(self, trigger_id: str) -> Trigger | None:
         return await triggers_sql.find_trigger(self._live(), trigger_id)
+
+    async def insert_reference(self, ref: DecisionLogRef) -> None:
+        await decision_log_sql.insert_reference(self._live(), ref)
+
+    async def find_reference_ask(self, ask_id: str) -> DecisionLogRef | None:
+        return await decision_log_sql.find_reference_ask(self._live(), ask_id)
+
+    async def settle_reference_ask(self, ask_id: str, decision_id: str) -> None:
+        await decision_log_sql.settle_reference_ask(self._live(), ask_id, decision_id)
+
+    async def pending_reference_asks(self) -> list[DecisionLogRef]:
+        return await decision_log_sql.pending_reference_asks(self._live())
 
     async def insert_decision(self, decision: Decision) -> None:
         await human_queue_sql.insert_decision(self._live(), decision)

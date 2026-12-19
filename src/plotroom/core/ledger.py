@@ -24,6 +24,7 @@ from plotroom.core.claim_release import RELEASE_PROPOSAL, CheckBranches, ClaimPo
 from plotroom.core.claims import PR_CLAIM_OVERLAP, TICKET_TREE_MOVE, Claim, sync_items
 from plotroom.core.commands import COMMAND_APPENDER, command_kind
 from plotroom.core.conflicts import REMERGE, WARNING, ConflictMonitor, set_candidate
+from plotroom.core.decision_log import reference_fields
 from plotroom.core.events import (
     AppendResult,
     Event,
@@ -963,7 +964,12 @@ class Ledger:
                 defer_pulls=await self._first_walk_deferring(uow),
             )
             await self._refresh_merge_controller(uow)
-            await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
+            await uow.refresh_asks(
+                self.github_repository,
+                self._human_login,
+                self._ask_stale_days,
+                references=self._catalog.decision_log_enabled,
+            )
             await self._evaluate_triggers(tx)
             await uow.flush_item_changes()
             return result
@@ -1125,6 +1131,21 @@ class Ledger:
                     )
             if receipt is not None:
                 if (
+                    command in ("ask", "decide")
+                    and snapshot is not None
+                    and ("reference" in snapshot or "reference" in target)
+                ):
+                    if not self._catalog.decision_log_enabled:
+                        raise LedgerError(
+                            "unavailable", "the project has no decision_log configured"
+                        )
+                    # Reject mixed and mistyped replays, including False compared with 0.
+                    reference_fields("ask" if command == "ask" else "decision", snapshot)
+                    if target != snapshot:
+                        raise LedgerError(
+                            "conflict", "request_id already used for different arguments"
+                        )
+                if (
                     command.startswith(("evidence_", "remote_job_"))
                     or command in ("pickup", "worker_status", "urgent_send")
                 ) and target != snapshot:
@@ -1152,7 +1173,12 @@ class Ledger:
                 self._github_tree_path,
                 defer_pulls=await self._first_walk_deferring(uow),
             )
-            await uow.refresh_asks(self.github_repository, self._human_login, self._ask_stale_days)
+            await uow.refresh_asks(
+                self.github_repository,
+                self._human_login,
+                self._ask_stale_days,
+                references=self._catalog.decision_log_enabled,
+            )
             if registered.record_if is not None and not registered.record_if(result):
                 await tx.insert_noop_receipt(
                     command, upstream_id, {"args": target, "result": result}
@@ -1796,7 +1822,10 @@ class Ledger:
     async def list_decisions(self, role: str, governs: str | None) -> list[dict[str, Any]]:
         if _check_role(board_read_role(role)) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may list decisions")
-        return [decision.render() for decision in await self._store.list_decisions(governs)]
+        rows = [decision.render() for decision in await self._store.list_decisions(governs)]
+        if governs is None:
+            rows.extend(ref.render() for ref in await self._store.list_references("decision"))
+        return rows
 
     async def pending_ask_issues(self, repository: str) -> set[int]:
         if self._human_login is None or repository != self.github_repository:
@@ -1829,7 +1858,9 @@ class Ledger:
     async def list_asks(self, role: str, stale_only: bool) -> list[dict[str, Any]]:
         if board_read_role(role) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may list asks")
-        return [ask.render() for ask in await self._store.list_asks(stale_only)]
+        rows = [ask.render() for ask in await self._store.list_asks(stale_only)]
+        rows.extend(ref.render() for ref in await self._store.list_references("ask", stale_only))
+        return rows
 
     async def pull_request(self, repository: str, number: int) -> PullRequest | None:
         return await self._store.pull_request(repository, number)
