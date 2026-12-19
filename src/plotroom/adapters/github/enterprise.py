@@ -103,7 +103,10 @@ class GitHubEnterprise:
             self.failure(operation, f"HTTP {status}", scope)
         else:
             self._failures.pop((operation, scope), None)
-            if graphql or status not in (200, 201):
+            # A conditional pull page may still carry fresh pagination headers.
+            if graphql or (
+                status not in (200, 201) and not (status == 304 and operation == "pull list")
+            ):
                 return
             if selected and selected != response.request.headers["X-GitHub-Api-Version"]:
                 self.failure(operation, "unsupported API version", scope)

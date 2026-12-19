@@ -1,6 +1,7 @@
 """Read bounded legacy Commit Status evidence for one exact repository head."""
 
 from datetime import datetime
+from typing import Any
 
 import httpx
 
@@ -65,12 +66,15 @@ async def fetch_commit_statuses(
             raise ValueError("invalid or wrongly pinned GitHub commit status")
         seen.add(identifier)
         reported = _optional_time(row.get("created_at"))
+        details: dict[str, Any] = {} if reported is None else {"created_at": reported}
+        if api.budget and api.budget.scale_mode and isinstance(row.get("node_id"), str):
+            details["node_id"] = row["node_id"]
         records.append(
             GitHubRecord(
                 str(identifier),
                 "commit_status",
                 {"id": identifier, "context": context, "state": state, "creator_id": creator},
-                details={} if reported is None else {"created_at": reported},
+                details=details,
             )
         )
     return GitHubResource(

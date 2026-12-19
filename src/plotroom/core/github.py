@@ -186,6 +186,7 @@ class GitHubSummary:
     # When this process last started a poll woken by a signed webhook delivery.
     last_webhook_poll_at: str | None = None
     capabilities: dict[str, Any] | None = None
+    poll: dict[str, Any] | None = None
 
 
 def valid_git_sha(value: object) -> bool:

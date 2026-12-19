@@ -394,6 +394,8 @@ async def fetch_checks(
             raise GitHubShapeError("GitHub returned a check for a different head")
         pulls = [number(pull["number"]) for pull in rows(row.get("pull_requests", []))]
         details: Row = {"pull_numbers": pulls}
+        if api.budget and api.budget.scale_mode and "node_id" in row:
+            details["node_id"] = string(row["node_id"])
         if api.capabilities:
             if link := api.capabilities.run_url(api.repository, row.get("html_url")):
                 details["run_url"] = link
@@ -415,6 +417,11 @@ async def fetch_checks(
             details["started_at"] = started
         if kodus_review is not None and (review := parse_review_check(row, kodus_review)):
             details[KODUS_CHECK_FINGERPRINT] = review.fingerprint
+            if api.budget and api.budget.scale_mode:
+                details["review_summary"] = obj(row["output"])["summary"]
+                details["review_association"] = (
+                    list(review.association) if review.association else None
+                )
         check = GitHubRecord(
             str(fields["id"]), "check_run", fields, details=details, fact=_state(fields)
         )

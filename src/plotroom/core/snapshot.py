@@ -185,6 +185,21 @@ def render_snapshot(
     if github is not None and github.failing:
         first_lane = lane_details[lane_offset : lane_offset + 1] if lane_details else []
         _add_failing(board, github.failing, page, first_lane, budget)
+    if github is not None and github.poll is not None:
+        # Preserve the board and a minimal first lane even on a very small token budget.
+        if lane_details and lane_offset < len(lane_details):
+            page.append({"id": lane_details[lane_offset].id, "details_omitted": True})
+        summary = board["github"]
+        summary["poll"] = github.poll
+        if not _fits(board, budget):
+            summary["poll"] = {
+                "completed": github.poll["completed"],
+                "deferred": github.poll["deferred"],
+                "details_omitted": True,
+            }
+            if not _fits(board, budget):
+                del summary["poll"]
+        page.clear()
     if lane_details:
         for index, lane in enumerate(lane_details[lane_offset:], start=lane_offset):
             board["next_lane_offset"] = index + 1

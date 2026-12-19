@@ -25,7 +25,12 @@ from plotroom.adapters.github import (
     repository_client,
     wake,
 )
-from plotroom.adapters.github.budget import hold_until, merge_verdict_live
+from plotroom.adapters.github.budget import (
+    ScaleAllowance,
+    ScaleDeferred,
+    hold_until,
+    merge_verdict_live,
+)
 from plotroom.adapters.github.ci import (
     JUnitBudget,
     fetch_checks,
@@ -62,6 +67,7 @@ from plotroom.adapters.github.read import (
     obj,
     string,
 )
+from plotroom.adapters.github.scale import BATCH, ScalePoll
 from plotroom.adapters.github.wake import ForcedReadStopped, WakeTarget
 from plotroom.core.events import format_time
 from plotroom.core.github import (
@@ -480,6 +486,9 @@ class GitHubDetailPoller:
         self.ledger = ledger
         self.clock = clock
         self.api = api
+        self.scale = ScalePoll(api, ledger, clock) if ledger.merge_gate_policy.scale_mode else None
+        if self.scale:
+            ledger.scale_confirmed = self.scale.confirmed
         self.credential = credential
         self.image_jobs = image_jobs
         self.include_issue_tree = include_issue_tree
@@ -678,6 +687,13 @@ class GitHubDetailPoller:
         if (
             type(draft) is not bool
             or current["state"] != "open"
+            or (
+                self.scale is not None
+                and (
+                    obj(current["base"])["ref"] != branch
+                    or not self.scale.matches_base(pull.number, string(obj(current["base"])["sha"]))
+                )
+            )
             or identity["sha"] != pull.head_sha
             or identity["ref"] != pull.branch
             or string(obj(identity["repo"])["full_name"]).lower() != pull.head_repository
@@ -718,7 +734,14 @@ class GitHubDetailPoller:
             yield
             return
         with self.api.budget.calling(caller):
-            yield
+            if self.scale is not None and caller == "confirm_gate":
+                try:
+                    with self.api.budget.admitting(ScaleAllowance(self.api.budget, True)):
+                        yield
+                except ScaleDeferred:
+                    raise GitHubUnavailable("GitHub reserve reached") from None
+            else:
+                yield
 
     async def cooling_down(self, *, essential: bool = False) -> bool:
         """Whether a cooldown is running. An essential read (one that keeps a merge verdict
@@ -750,6 +773,15 @@ class GitHubDetailPoller:
             self.api.budget.note_cooldown(datetime.fromisoformat(next_retry.until))
 
     async def poll(self, client: httpx.AsyncClient, *, forced: bool = False) -> None:
+        budget = self.api.budget
+        if self.scale is None or forced or budget is None:
+            return await self._poll(client, forced=forced)
+        saved = await hold_until(self.ledger, self.api.repository, self.clock.now(), budget)
+        allowance = ScaleAllowance(budget, saved is not None or budget.holding())
+        with budget.admitting(allowance), suppress(ScaleDeferred):
+            await self._poll(client)
+
+    async def _poll(self, client: httpx.AsyncClient, *, forced: bool = False) -> None:
         """One pass over every resource. A ``forced`` pass (woken by a webhook) leaves the
         scheduled pass's rotations alone: the JUnit offset, the held merged PRs, the sweep of
         unread heads and the forgetting of refusals."""
@@ -770,6 +802,12 @@ class GitHubDetailPoller:
             if held and (not live or (budget is not None and not budget.reserve_ok())):
                 return
         retry = await self.ledger.fetch_retry(repository, DETAILS)
+        scaled = self.scale is not None and not forced
+        if scaled:
+            # The per-resource writes belong to one observation. Reconcile once it is sealed,
+            # even if an interruption left only some pull requests complete.
+            self.ledger.scale_refreshing = True
+        token = ""
         try:
             token = await self.credential.token()
             self._refused_this_pass = set()
@@ -804,6 +842,10 @@ class GitHubDetailPoller:
                 )
                 if optional and not forced:
                     await self._keep_owned_pull_logs(client, token, deadline)
+        except ScaleDeferred:
+            if token and self._main_ci_unreported:
+                await self._report_red_main(client, token, 0, read_logs=False)
+            raise
         except GitHubRateLimited as exc:
             await self.record_rate_limit(exc)
         except GitHubUnavailable:
@@ -814,6 +856,11 @@ class GitHubDetailPoller:
                 await self.ledger.run(
                     "system", lambda uow: uow.save_fetch_retry(repository, DETAILS, None)
                 )
+
+        finally:
+            if scaled:
+                self.ledger.scale_refreshing = False
+                await self.ledger.refresh_merge_controller()
 
     async def _report_red_main(
         self, client: httpx.AsyncClient, token: str, deadline: float, *, read_logs: bool = True
@@ -1022,7 +1069,9 @@ class GitHubDetailPoller:
                         tip_clock=tip_clock,
                     ),
                 )
-                self._main_ci_unreported = forced and main_ci is not None
+                self._main_ci_unreported = (
+                    forced or (self.scale is not None and not gate_only)
+                ) and main_ci is not None
         issues = (
             None
             if gate_only
@@ -1048,7 +1097,12 @@ class GitHubDetailPoller:
         for run in history:
             targets.setdefault(run.fields["head_sha"], [])
         pulls = await self.ledger.github_pull_targets(api.repository)
-        if gate_only and live is not None:
+        scale = self.scale if not forced else None
+        if scale:
+            terminal = () if gate_only else tuple(p for p in pulls if p.state != "open")
+            active = await scale.prepare(client, token, main, live if gate_only else None)
+            pulls = terminal + active
+        elif gate_only and live is not None:
             # Straight from the verdicts, so the rotation's open-PR limit cannot leave one out.
             async def verdict_pulls(uow: UnitOfWork) -> tuple[PullRequest, ...]:
                 found = [await uow.pull_request(api.repository, int(number)) for number in live]
@@ -1059,6 +1113,8 @@ class GitHubDetailPoller:
             targets.setdefault(pull.head_sha, []).append(pull)
         checks: dict[str, GitHubResource] = {}
         status_heads = await self._status_heads(pulls)
+        if scale and self.ledger.merge_gate_policy.min_checks:
+            status_heads.update(v.pull.head_sha for v in scale.valid.values())
         recoveries = main_recovery_check_ids(history)
         # The heads this poll read for an open PR, or failed to: a read with a lookup turn for it.
         read: dict[str, GitHubResource | None] = {}
@@ -1067,6 +1123,7 @@ class GitHubDetailPoller:
         junit_start = self._junit_offset % max(1, len(targets))
         budget = api.budget
         stopped = False
+        pending_confirmation: list[PullRequest] = []
         for index, (sha, candidates) in enumerate(targets.items()):
             if not gate_only and budget is not None and budget.holding():
                 # The floor was crossed mid-pass (a start-up pass reads every open pull request).
@@ -1096,10 +1153,12 @@ class GitHubDetailPoller:
                     if sha in status_heads
                     else None,
                 )
-            except GitHubRateLimited:
+            except GitHubRateLimited, ScaleDeferred:
                 for pull in candidates:
                     await self._record_pull_attempt(pull, complete=False)
                 raise
+            if scale:
+                await scale.rebind_head(sha)
             if any(pull.state == "open" for pull in candidates):
                 read[sha] = result
             recorded.update(pull.number for pull in candidates)
@@ -1122,6 +1181,21 @@ class GitHubDetailPoller:
                     needs_statuses=pull.state == "open" and sha in status_heads,
                     gate_only=gate_only,
                 )
+                if scale and pull.state == "open":
+                    if self.ledger.merge_gate_policy.kodus_review is not None:
+                        if live is not None and str(pull.number) not in live:
+                            continue
+                        await self._poll_kodus_reviews(client, token, (pull,))
+                    pending_confirmation.append(pull)
+                    # Near the floor, finish each PR before beginning another. A stop
+                    # must not strand a partially filled confirmation batch on every pass.
+                    if len(pending_confirmation) >= BATCH or (budget and not budget.optional_ok()):
+                        await scale.confirm(
+                            client, token, pending_confirmation, main, gate_only=gate_only
+                        )
+                        pending_confirmation.clear()
+        if scale:
+            await scale.confirm(client, token, pending_confirmation, main, gate_only=gate_only)
         if junit_budget.cut_off or junit_budget.deferred:
             # One line a poll, however many checks wait.
             log.info(
@@ -1154,7 +1228,7 @@ class GitHubDetailPoller:
                 await self._mark_incomplete(ISSUE_TREE, "")
         if live is None:
             await poll_deployments(self.ledger, api, client, token, format_time(self.clock.now()))
-        if self.ledger.merge_gate_policy.kodus_review is not None:
+        if not scale and self.ledger.merge_gate_policy.kodus_review is not None:
             if live is not None:
                 pulls = tuple(pull for pull in pulls if str(pull.number) in live)
             await self._poll_kodus_reviews(client, token, pulls)

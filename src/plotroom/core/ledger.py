@@ -161,6 +161,10 @@ class Ledger:
         self._bridge_workers = bridge_workers
         self.github_repository = github_repository
         self._merge_gate_policy = merge_gate_policy or GatePolicy()
+        if self._merge_gate_policy.scale_mode:
+            self._merge_gate_policy = replace(
+                self._merge_gate_policy, scale_ready=self._scale_ready
+            )
         self._github_tree_path = github_tree_path
         self._live_merge_controller = live_merge_controller
         self._merge_clerk = merge_clerk
@@ -179,6 +183,10 @@ class Ledger:
         self._fixture_branch_updates = fixture_branch_updates
         self.github_error = _WAITING_FOR_GITHUB if github_repository else None
         self.github_capabilities: Callable[[], dict[str, Any]] | None = None
+        self.github_poll: dict[str, Any] | None = None
+        self.scale_confirmed: Callable[[GateSnapshot], bool] | None = None
+        self.scale_refreshing = False
+        self.scale_reconcile_due = False
         self._github_error_revision = 0
         self._github_hold_until: str | None = None
         self._github_webhook_poll_at: str | None = None
@@ -309,6 +317,13 @@ class Ledger:
 
     def gate_availability(self, snapshot: GateSnapshot) -> GateSnapshot:
         return replace(snapshot, github_unavailable=self.github_error is not None)
+
+    def _scale_ready(self, snapshot: GateSnapshot) -> bool:
+        return (
+            not self.scale_refreshing
+            and self.scale_confirmed is not None
+            and self.scale_confirmed(snapshot)
+        )
 
     async def set_github_error(self, error: str | None) -> None:
         changed = self.github_error != error
@@ -572,7 +587,7 @@ class Ledger:
             await self.run("system", self._mark_all_merge_pulls)
 
     async def _refresh_merge_controller(self, uow: UnitOfWork) -> None:
-        deferred = await self._first_walk_deferring(uow)
+        deferred = self.scale_refreshing or await self._first_walk_deferring(uow)
         if (
             self._live_merge_controller
             and self.github_repository is not None
@@ -1120,6 +1135,7 @@ class Ledger:
             holding_until=holding,
             last_webhook_poll_at=self._github_webhook_poll_at,
             capabilities=self.github_capabilities() if self.github_capabilities else None,
+            poll=self.github_poll,
         )
 
     def _current_refusals(self, github: GitHubSummary | None) -> GitHubSummary | None:

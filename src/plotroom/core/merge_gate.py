@@ -97,6 +97,8 @@ class GatePolicy:
     # Dispatch wait. Main CI evidence ages under max_age like the other poll reads.
     main_tip_grace: timedelta = timedelta(seconds=DEFAULT_MAIN_TIP_GRACE_SECONDS)
     github_host: str | None = None
+    scale_mode: bool = False
+    scale_ready: Callable[[GateSnapshot], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -1071,7 +1073,11 @@ def evaluate_gate(
     ):
         reason = GateReason("main_moved", "the default branch moved", 1)
         return verdict("REFUSE", reason)
-    if snapshot.detail_capacity_exceeded:
+    # The live confirmation has no list cursor. Its local snapshot is checked both before
+    # and after the read, including the exact resource generations that were confirmed.
+    if policy.scale_ready and snapshot.pull_cursor is not None and not policy.scale_ready(snapshot):
+        return verdict("REFUSE", GateReason("pr_unavailable", "pull request refresh incomplete", 1))
+    if snapshot.detail_capacity_exceeded and not policy.scale_mode:
         reason = GateReason(
             "detail_capacity_exceeded",
             f"more than {ACTIVE_PULL_DETAIL_BUDGET} open PRs exceed merge detail polling capacity",

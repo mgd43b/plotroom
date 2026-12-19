@@ -8,18 +8,19 @@ rows, and the existing cooldown reads honor it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Generator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 
 import httpx
 
 from plotroom.core.events import format_time
-from plotroom.core.github import RATE_FLOOR, FetchRetry
+from plotroom.core.github import RATE_FLOOR, FetchRetry, ReadInterrupted
 from plotroom.core.ledger import Ledger
 from plotroom.core.merge_controller import MERGE_READY
 from plotroom.core.unit_of_work import UnitOfWork
@@ -59,6 +60,40 @@ class RateFloor:
         return round(self.share * limit) if limit else 0
 
 
+@dataclass
+class Spend:
+    requests: int = 0
+    not_modified: int = 0
+    rest_units: int = 0
+    graphql_points: int = 0
+    unknown_rest: int = 0
+    unknown_graphql: int = 0
+
+    def answer(self, response: httpx.Response, graphql: bool) -> None:
+        if response.status_code == 304:
+            self.not_modified += 1
+        if graphql:
+            return  # the cost comes from the bounded JSON document, never the core headers
+        if response.status_code == 304:
+            self.unknown_rest -= 1  # authenticated conditional GET
+        elif 200 <= response.status_code < 400 and "X-RateLimit-Remaining" in response.headers:
+            self.rest_units += 1
+            self.unknown_rest -= 1
+
+    def graphql_cost(self, document: Any) -> None:
+        try:
+            cost = document["data"]["rateLimit"]["cost"]
+        except TypeError, KeyError, IndexError:
+            return
+        if type(cost) is int and cost >= 0:
+            self.graphql_points += cost
+            self.unknown_graphql -= 1
+
+
+class ScaleDeferred(ReadInterrupted):
+    """A scheduled detail pass used its available balance."""
+
+
 class RateBudget:
     def __init__(self, clock: Clock, floor: RateFloor | None = None) -> None:
         self._clock = clock
@@ -66,14 +101,30 @@ class RateBudget:
         self.limit: int | None = None
         self.remaining: int | None = None
         self.reset: datetime | None = None
-        self.by_caller: dict[str, int] = {}  # requests since the last ``take_spend``
+        self._costs: dict[str, Spend] = {}
+        self.progress: tuple[int, int] | None = None
+        self.scale_mode = False
+        self.rest_lock = asyncio.Lock()
         self.cooling_until: datetime | None = None  # the latest cooldown a reader recorded
 
-    def observe(self, response: httpx.Response) -> None:
-        """Count one request and note the core bucket's headers (GraphQL has its own bucket)."""
-        name = _caller.get()
-        self.by_caller[name] = self.by_caller.get(name, 0) + 1
-        if response.headers.get("X-RateLimit-Resource", "core") != "core":
+    def start(self, *, graphql: bool = False) -> Spend:
+        """Charge a request before sending it. Even a transport failure costs an attempt."""
+        self.admit()
+        spend = self._costs.setdefault(_caller.get(), Spend())
+        spend.requests += 1
+        if graphql:
+            spend.unknown_graphql += 1
+        else:
+            spend.unknown_rest += 1
+        return spend
+
+    def observe(
+        self, response: httpx.Response, spend: Spend | None = None, *, graphql: bool = False
+    ) -> None:
+        """Note the core bucket's headers. GraphQL never changes the REST balance."""
+        graphql = graphql or response.headers.get("X-RateLimit-Resource") == "graphql"
+        (spend or self.start(graphql=graphql)).answer(response, graphql)
+        if graphql or response.headers.get("X-RateLimit-Resource", "core") != "core":
             return
         try:
             remaining = int(response.headers["X-RateLimit-Remaining"])
@@ -86,7 +137,7 @@ class RateBudget:
 
     @property
     def requests(self) -> int:
-        return sum(self.by_caller.values())
+        return sum(cost.requests for cost in self._costs.values())
 
     @contextmanager
     def calling(self, name: str) -> Generator[None]:
@@ -112,6 +163,25 @@ class RateBudget:
         if admission is not None:
             admission.admit()
 
+    def unguarded_stop(self) -> bool:
+        """Recheck on-demand callers after waiting for a concurrent REST request."""
+        return (
+            self.scale_mode
+            and _admission.get() is None
+            and (
+                self.cooling()
+                or not self.can_spend(gate_only=_caller.get() in {"confirm_gate", "ticket_tree"})
+            )
+        )
+
+    def can_spend(self, *, gate_only: bool) -> bool:
+        """Keep the next scale request on the permitted side of the floor or reserve."""
+        floor = self.floor.resolve(self.limit)
+        if not floor or self.reset is None or self._clock.now() >= self.reset:
+            return True
+        threshold = floor / RESERVE_DIVISOR if gate_only else floor
+        return self.remaining is None or self.remaining > threshold
+
     def note_cooldown(self, until: datetime) -> None:
         """A reader recorded a cooldown until ``until``: forced work stops while it runs."""
         if self.cooling_until is None or until > self.cooling_until:
@@ -121,8 +191,18 @@ class RateBudget:
         return self.cooling_until is not None and self._clock.now() < self.cooling_until
 
     def take_spend(self) -> dict[str, int]:
-        spent, self.by_caller = self.by_caller, {}
+        spent = {name: cost.requests for name, cost in self._costs.items()}
+        self._costs.clear()
+        self.progress = None
         return spent
+
+    def report(self) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "by_caller": {name: asdict(cost) for name, cost in self._costs.items()}
+        }
+        if self.progress is not None:
+            result["completed"], result["deferred"] = self.progress
+        return result
 
     def _below(self, scale: float) -> bool:
         floor = self.floor.resolve(self.limit)
@@ -140,11 +220,23 @@ class RateBudget:
 
     def holding(self) -> bool:
         """Whether whole cycles are deferred until the limit resets."""
-        return self._below(1)
+        return not self.can_spend(gate_only=False) if self.scale_mode else self._below(1)
 
     def reserve_ok(self) -> bool:  # also what an essential read may still spend
         """Whether a hold may still spend on keeping a merge verdict fresh."""
+        if self.scale_mode:
+            return self.can_spend(gate_only=True)
         return not self._below(1 / RESERVE_DIVISOR)
+
+
+@dataclass(frozen=True)
+class ScaleAllowance:
+    budget: RateBudget
+    gate_only: bool
+
+    def admit(self) -> None:
+        if self.budget.cooling() or not self.budget.can_spend(gate_only=self.gate_only):
+            raise ScaleDeferred
 
 
 async def hold_until(

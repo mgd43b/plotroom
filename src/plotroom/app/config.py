@@ -934,6 +934,9 @@ def _merge_gate_policy(
         isinstance(name, str) and name for name in cast("list[Any]", required)
     ):
         raise ConfigError(f"{label}.required_checks must be a list of nonempty check names")
+    scale_mode = settings.get("scale_mode", False)
+    if type(scale_mode) is not bool:
+        raise ConfigError(f"{label}.scale_mode must be a Boolean")
     wait_for_main_tip = settings.get("wait_for_main_tip", False)
     if type(wait_for_main_tip) is not bool:
         raise ConfigError(f"{label}.wait_for_main_tip must be a Boolean")
@@ -989,6 +992,7 @@ def _merge_gate_policy(
             kodus_review=_kodus_policy(label, repository, settings),
             required_checks=tuple(cast("list[str]", required)),
             wait_for_main_tip=wait_for_main_tip,
+            scale_mode=scale_mode,
             main_tip_grace=main_tip_grace,
             github_host=ghes_origin.removeprefix("https://") if ghes_origin else None,
         )

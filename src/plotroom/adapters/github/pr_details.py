@@ -164,6 +164,8 @@ async def fetch_labels(
         if row["actor"] is not None:
             fields["actor"] = string(obj(row["actor"])["login"])
         details: Row = {}
+        if api.budget and api.budget.scale_mode and "node_id" in row:
+            details["node_id"] = string(row["node_id"])
         if row["actor"] is not None and obj(row["actor"]).get("type") is not None:
             details["actor_type"] = string(obj(row["actor"])["type"])
         records.append(

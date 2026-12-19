@@ -33,8 +33,9 @@ read, before the walk finishes.
 
 The first poll after every daemon start is the same full pass, because an incremental poll never
 reads a pull request nobody touched, and after downtime those rows are older than the merge gate
-accepts. Once it finishes, the open pull requests' rows are fresh; the checks and review threads
-of up to 17 of them are then refreshed on each details pass, oldest first. Later polls read only
+accepts. By default each detail pass then refreshes checks and review threads for up to 17
+open pull requests, oldest first. [Scale mode](running.md#polling-large-repositories)
+checks every open PR in batches and refreshes individual details as needed. Later polls read only
 recent changes, with a full pass again every 60th poll.
 
 Merge records (the merge commit and who merged) arrive in the background, after each poll: up to 10 reads per poll, within an eighth of the
@@ -339,12 +340,13 @@ printed command. Controller-run merges default to off and require an injected
 loopback test fixture, where both refs are checked at dispatch. With a live
 repository, use the verdict and pinned command for a human or clerk to act on.
 
-Each polling pass refreshes details for up to 17 complete open PRs and up to
+By default each polling pass refreshes details for up to 17 complete open PRs and up to
 two terminal PRs awaiting enrichment, and reads the checks of up to 16 merged PRs held
 for an open JUnit read and of up to four heads that no PR reads again but that still have
-open JUnit reads (see below). The gate refuses while the known open
-population exceeds 17, and all four groups continue rotating by their last
-attempt. Of the terminal PRs, a [merge made outside the gate](#merges-made-outside-the-gate) that
+open JUnit reads (see below). The default gate refuses above 17 open PRs, and all four
+groups continue rotating by their last attempt. With [scale mode](running.md#polling-large-repositories)
+enabled, the gate checks the selected PR's evidence regardless of the open count.
+Of the terminal PRs, a [merge made outside the gate](#merges-made-outside-the-gate) that
 waits to be judged goes first. The poller counts a cycle's own work against the polling interval: after the
 pull request list poll and the details pass it waits what is left of the interval, and never
 less than a quarter of it. Each required observation is refreshed once per cycle, so its age
