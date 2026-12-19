@@ -569,9 +569,9 @@ class Ledger:
             elif RELEASE_PROPOSAL.name in self._catalog.items:
                 for subject in await uow.active_item_subjects(RELEASE_PROPOSAL.name):
                     await uow.clear_item(RELEASE_PROPOSAL.name, subject)
+            await reconcile_staged_holds(uow)
             if self.train_limits and self.github_repository:
                 uow.trains_changed = True
-                await reconcile_staged_holds(uow)
                 # Tracking may have been disabled during the previous session.
                 # Remove old offers even if the controller defers its first refresh.
                 for offer in await uow.active_items(MERGE_READY):
@@ -1168,11 +1168,13 @@ class Ledger:
                 if command in ("remote_job_start", "remote_job_dispatch_cancel"):
                     # A lost response requires worker reconciliation, never a second grant.
                     return CommandResult({"dispatch": None}, True)
-                if command == "lane_start" and self._conflicts:
+                if command == "lane_start":
                     # Replay the assignment, but advice describes the current pins.
                     assignment = dict(receipt["result"])
                     assignment.pop("textual_conflicts", None)
-                    if warning := await uow.active_item(WARNING, f"lane:{target['lane']}"):
+                    if self._conflicts and (
+                        warning := await uow.active_item(WARNING, f"lane:{target['lane']}")
+                    ):
                         assignment["textual_conflicts"] = warning.context["comparisons"]
                     return CommandResult(assignment, True)
                 if command in ("bridge_lease", "outbox_lease"):

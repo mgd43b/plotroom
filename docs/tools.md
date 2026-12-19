@@ -429,7 +429,7 @@ all three operations. Supply full lowercase commit SHAs and distinct PR numbers 
    to the owning lane and returns the other open members and descendants to the queue.
    A delayed hold goes out only if the original lane still owns the open PR at the failed
    head and is the worker's only active lane. A shared worker token, a changed or ambiguous
-   destination, a different relay board, or missing ownership evidence raises
+   destination, a different relay board, competing ready claims, or missing ownership evidence raises
    `train_failure_review`. The orchestrator must verify the failed PR and candidate, then
    route the hold to the correct session. Plotroom does not retry a referred hold.
    Use `train_status(offset=0)` for up to 32 active candidate SHAs and 32 waiting PRs per

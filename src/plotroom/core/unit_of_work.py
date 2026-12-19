@@ -211,6 +211,10 @@ class UnitOfWork:
         return self._tx.pickups
 
     @property
+    def supports_trains(self) -> bool:
+        return isinstance(self._tx, TrainWriter)
+
+    @property
     def trains(self) -> TrainStore:
         if not isinstance(self._tx, TrainWriter):
             raise TypeError("configured store cannot record trains")

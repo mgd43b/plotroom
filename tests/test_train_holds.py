@@ -14,6 +14,7 @@ import pytest
 from fakes import FixedClock
 from plotroom.adapters.store_sqlite import SqliteStore
 from plotroom.adapters.store_sqlite.pickup_sql import SqlitePickups
+from plotroom.adapters.store_sqlite.trains_sql import SqliteTrains
 from plotroom.adapters.switchboard import Switchboard
 from plotroom.app.runtime import ProjectRuntime
 from plotroom.core.actions import SWITCHBOARD_SEND, Action
@@ -49,6 +50,7 @@ async def project(
     reused: bool = False,
     seed: bool = False,
     drain_enabled: bool = True,
+    tracking: bool = True,
 ) -> AsyncGenerator[tuple[Ledger, ProjectRuntime]]:
     store = SqliteStore("test", root)
     await store.migrate()
@@ -68,7 +70,7 @@ async def project(
         catalog,
         clock,
         github_repository=REPO,
-        train_limits=LIMITS,
+        train_limits=LIMITS if tracking else None,
         drain_enabled=drain_enabled,
         relay_board=board,
     )
@@ -342,8 +344,11 @@ async def test_lease_expiring_during_referral_stays_retired(
         assert await lease(ledger, DESKTOP, "fresh") is None
 
 
+@pytest.mark.parametrize("tracking", [False, True])
 @pytest.mark.parametrize("leased", [False, True])
-async def test_staged_hold_reconciles_without_a_drain(tmp_path: Path, leased: bool) -> None:
+async def test_staged_hold_reconciles_without_a_drain(
+    tmp_path: Path, leased: bool, tracking: bool
+) -> None:
     clock = FixedClock(CHECKED_AT)
     trace: list[Action] = []
     async with project(tmp_path, clock, trace, route=DESKTOP, seed=True) as (ledger, runtime):
@@ -352,7 +357,10 @@ async def test_staged_hold_reconciles_without_a_drain(tmp_path: Path, leased: bo
         if leased:
             assert await lease(ledger, DESKTOP, "first")
 
-    async with project(tmp_path, clock, trace, drain_enabled=False) as (ledger, runtime):
+    async with project(tmp_path, clock, trace, drain_enabled=False, tracking=tracking) as (
+        ledger,
+        runtime,
+    ):
         await ledger.initialize_overlaps()
         if leased:
             assert not await items(ledger, TRAIN_REVIEW.name)
@@ -366,3 +374,42 @@ async def test_staged_hold_reconciles_without_a_drain(tmp_path: Path, leased: bo
         await ledger.initialize_overlaps()
         assert await lease(ledger, DESKTOP, "fresh") is None
         assert await reviewed(ledger) == review_id
+
+
+async def test_slow_hold_validation_cannot_grant_an_expired_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = FixedClock(CHECKED_AT)
+    async with project(tmp_path, clock, [], route=DESKTOP, seed=True) as (ledger, runtime):
+        await archive(ledger)
+        assert await runtime.run_one_action()
+        read = SqliteTrains.hold_action
+
+        async def slow(store: SqliteTrains, key: str) -> Action | None:
+            clock.advance(60)
+            return await read(store, key)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(SqliteTrains, "hold_action", slow)
+            assert await lease(ledger, DESKTOP, "slow") is None
+        assert await lease(ledger, DESKTOP, "fresh")
+        assert not await lease(ledger, DESKTOP, "busy")
+
+
+async def test_two_ready_lanes_cannot_select_a_hold_by_sort_order(tmp_path: Path) -> None:
+    trace: list[Action] = []
+    async with project(tmp_path, FixedClock(CHECKED_AT), trace, seed=True) as (ledger, runtime):
+        await archive(ledger)
+        await ledger.execute(
+            "orchestrator",
+            "lane_start",
+            "start",
+            {"lane": "second", "worker": "worker2", "branch": OWNER.branch, "work_items": []},
+        )
+        for worker, lane in (("worker1", OWNER.id), ("worker2", "second")):
+            await ledger.execute(
+                f"worker:{worker}", "lane_ready", lane, {"lane": lane, "pr": 2, "head_sha": sha(2)}
+            )
+        assert await runtime.run_one_action()
+        assert not trace
+        await reviewed(ledger)

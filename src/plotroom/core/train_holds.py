@@ -27,6 +27,21 @@ class HoldRouting:
     board: str | None
     drain_enabled: bool
 
+    def matches(
+        self, worker: str, route: DeliveryRoute, board: str | None, pins: dict[str, Any]
+    ) -> bool:
+        if worker in self.shared_workers or self.routes.get(worker) != route:
+            return False
+        if not route.destination.strip() or route.destination != pins.get("destination"):
+            return False
+        if any(other != worker and target == route for other, target in self.routes.items()):
+            return False
+        if route.channel != pins.get("channel"):
+            return False
+        if route.channel == "claude":
+            return self.drain_enabled
+        return bool(board) and board == self.board == pins.get("board")
+
 
 def available_locally(action: Action, uow: UnitOfWork) -> bool:
     lease = action.payload.get("_bridge_lease")
@@ -49,17 +64,7 @@ async def allow_hold(
         routing
         and route
         and isinstance(worker, str)
-        and route.destination.strip()
-        and route == routing.routes.get(worker)
-        and route.channel == data.get("channel")
-        and (route.channel != "claude" or routing.drain_enabled)
-        and route.destination == data.get("destination")
-        and (
-            route.channel != "switchboard"
-            or (board and board == routing.board == data.get("board"))
-        )
-        and not any(other != worker and target == route for other, target in routing.routes.items())
-        and worker not in routing.shared_workers
+        and routing.matches(worker, route, board, data)
         and repo == uow.train_repository == data.get("repository")
         and pr == data.get("pr")
         and candidate == data.get("candidate_sha")
@@ -78,7 +83,11 @@ async def allow_hold(
                 owner
                 and owner.id == lane
                 and owner.worker == worker
-                and not any(other.worker == worker and other.id != lane for other in lanes)
+                # A shared destination or a competing ready claim leaves no unique recipient.
+                and not any(
+                    other.id != lane and (other.worker == worker or other.pr == pr)
+                    for other in lanes
+                )
             ):
                 return True
 

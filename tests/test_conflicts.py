@@ -333,6 +333,8 @@ async def test_before_and_after_lane_assignment_replay_gate_and_default_off(tmp_
         }
         await ledger.refresh_conflicts()
         assert not await items(ledger, "remerge_now")
+    async with project(tmp_path) as ledger:
+        assert "textual_conflicts" not in await start(ledger, 2)
 
 
 async def test_delayed_landing_only_on_updated_default_two_waiters_restart_ack(

@@ -10,7 +10,7 @@ route_source: auto
 risk: high
 review: quick
 review_source: pinned
-lenses_ran: [quick]
+lenses_ran: [quick, adversarial]
 review_loop_iteration: 0
 context: []
 ---
@@ -51,6 +51,10 @@ monitors in tests/test_conflicts.py and documented startup behavior in docs/feat
 One high finding patched. A retried lane_start echoed stale receipt advice. Both tip
 directions failed on replay. Return the original assignment with the current warning,
 leaving stored evidence intact. Added direct receipt checks across the disabled interval.
+
+Adversarial review found one more medium replay issue. With the mirror disabled, an
+old receipt could still return its stored warnings. The regression failed on restart.
+Always strip receipt advice and attach live warnings only with the mirror enabled.
 
 ## Verification
 

@@ -10,7 +10,7 @@ route_source: auto
 risk: high
 review: quick
 review_source: pinned
-lenses_ran: [quick]
+lenses_ran: [quick, adversarial]
 review_loop_iteration: 0
 context: []
 ---
@@ -93,6 +93,15 @@ All 134 tests including bridge coverage passed afterward, along with static chec
   during registration. Verify routing again before recording terminal failure.
 - Staged desktop holds could outlive the drain and never reach the lease check. Inspect
   undelivered holds on startup and after lease expiry even without a drain.
+
+Adversarial review produced three more patches, all reproduced before the changes.
+
+- High. Competing declared owners of one PR allowed lane order to break the tie. Refer
+  the hold when a second lane names the PR. Leave gate ownership alone.
+- Medium. Disabling train tracking along with the drain hid staged holds. Reconcile
+  existing rows independently of whether new trains are enabled, including after expiry.
+- Medium. A slow first desktop lease check could return expired authority. Refuse the
+  expired grant and let a new lease request acquire the message.
 
 ## Verification
 
