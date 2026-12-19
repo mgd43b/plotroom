@@ -1,0 +1,55 @@
+[[epic]]
+id = 100
+slug = "epic-github-at-scale"
+title = "GitHub reads for a larger setup"
+description = "Projects can use a trusted GitHub Enterprise Server (GHES) origin and refresh more than 100 PRs without weakening the merge gate."
+covers = ["R1","R2"]
+after = []
+
+[[epic]]
+id = 101
+slug = "epic-textual-conflicts"
+title = "Textual conflicts before landing"
+description = "A queue builder and the affected lanes see likely textual conflicts before choosing a candidate."
+covers = ["R3"]
+after = [{ epic = 100, needs = "trusted GitHub reads and the 150-PR refresh contract" }]
+
+[[epic]]
+id = 102
+slug = "epic-lane-activity"
+title = "Lane activity and pickup"
+description = "An orchestrator can distinguish active claims, missed messages and stopped workers across several machines."
+covers = ["R4","R5"]
+after = [{ epic = 100, needs = "trusted GitHub reads and the 150-PR refresh contract" }]
+
+[[epic]]
+id = 103
+slug = "epic-stacked-trains"
+title = "Stacked trains at the merge gate"
+description = "The clerk can tell which tested train is still safe to land and which candidates need another run."
+covers = ["R6"]
+after = [{ epic = 100, needs = "trusted GitHub reads and the 150-PR refresh contract" }, { epic = 101, needs = "the pinned candidate comparison and invalidation contract" }]
+
+[[epic]]
+id = 104
+slug = "epic-item-evidence"
+title = "Evidence for each work item"
+description = "Owners learn which evidence a release unlocks and lanes see failed checks return as gaps."
+covers = ["R7"]
+after = [{ epic = 100, needs = "trusted GitHub reads and the 150-PR refresh contract" }]
+
+[[epic]]
+id = 105
+slug = "epic-remote-jobs"
+title = "Durable remote jobs"
+description = "An orchestrator can recover a job after losing its connection without risking a duplicate launch or blind cancellation."
+covers = ["R8"]
+after = [{ epic = 100, needs = "trusted GitHub reads and the 150-PR refresh contract" }]
+
+[[epic]]
+id = 106
+slug = "epic-decision-log"
+title = "External decision log references"
+description = "An orchestrator can find an authoritative external entry without mistaking its location for verified words."
+covers = ["R9"]
+after = [{ epic = 100, needs = "trusted GitHub reads and the 150-PR refresh contract" }]

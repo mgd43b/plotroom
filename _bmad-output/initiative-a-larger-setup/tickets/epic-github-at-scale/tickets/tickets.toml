@@ -1,0 +1,24 @@
+[[entry]]
+id = 89
+type = "story"
+title = "Connect one project to GitHub Enterprise Server"
+description = "Only api.github.com and loopback PAT fixtures pass validation. Add trusted REST, GraphQL and web URLs with host-bound credentials and capability checks. Supplies host-scoped reads to 90."
+verify = "Run all GitHub tools against custom HTTPS paths with both credentials and inspect every destination."
+covers = ["R1"]
+after = []
+hitl = true
+risk = "high"
+refine = true
+unknown = "Should the trusted origin expand to an explicitly configured GHES host?"
+
+[[entry]]
+id = 90
+type = "story"
+title = "Refresh 150 open PRs within budget"
+description = "The gate refuses above 17 even though reads rotate. Reuse host-scoped observations across refreshes and judge each PR on current evidence. Uses 89 and supplies the budgeted projection required before 91–97."
+verify = "Compare cold, unchanged and changed 150-PR request traces with an explicit budget and inspect a pinned verdict."
+covers = ["R2"]
+after = [89]
+hitl = false
+risk = "high"
+refine = true

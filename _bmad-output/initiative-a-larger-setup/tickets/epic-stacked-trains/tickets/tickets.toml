@@ -1,0 +1,12 @@
+[[entry]]
+id = 94
+type = "story"
+title = "Gate stacked trains on the tested tip"
+description = "Single-PR verdicts and fixture writes have no train lineage. Track ordered candidates, reject stale passes and unwind failures. Feeds authoritative candidates to 91's comparison input."
+verify = "Run the queue double through a successful landing, tip race, failed ancestor and limit violations."
+covers = ["R1"]
+after = ["100.89", "100.90", "101.91"]
+hitl = true
+risk = "high"
+refine = true
+unknown = "May a train result lead to a live controller write?"

@@ -1,0 +1,11 @@
+[[entry]]
+id = 91
+type = "story"
+title = "Predict textual conflicts and prompt the waiting lane"
+description = "Path overlaps cannot predict a textual merge. Compare pinned PRs, the tip and queued candidates, then notify the waiting lane on landing. Provides the candidate input consumed by 94."
+verify = "Use temporary Git histories and a candidate double to inspect warnings, cache misses and the single landing item."
+covers = ["R1"]
+after = ["100.89", "100.90"]
+hitl = false
+risk = "high"
+refine = true

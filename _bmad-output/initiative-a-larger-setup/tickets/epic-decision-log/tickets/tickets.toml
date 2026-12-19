@@ -1,0 +1,12 @@
+[[entry]]
+id = 97
+type = "story"
+title = "Reference an external decision log from decide and ask"
+description = "Both tools require local text and validate GitHub citations. Add project-scoped entry locators and distinguish them from verified words. Uses the existing human queue and search policy."
+verify = "Resolve path and URL entries in a temporary project and compare the ledger, search and ask state with full-copy mode."
+covers = ["R1"]
+after = ["100.89", "100.90"]
+hitl = true
+risk = "high"
+refine = true
+unknown = "Can a locator stand alone without verified words?"
