@@ -750,7 +750,7 @@ class Daemon:
                 wake = WakeQueue(
                     self._webhook_counters, main_ci=github.merge_gate_policy.ci_workflow is not None
                 )
-                wake.claim_branches = project.ledger.claim_policy is not None
+                wake.claim_branches = project.ledger.claim_branches
                 self._wake_queues[project_id] = wake
                 # Resolved in the background, never by a request; owned by the runtime.
                 inputs.append(partial(self._webhook_keys.resolve, project_id))

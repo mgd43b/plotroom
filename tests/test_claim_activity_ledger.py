@@ -144,6 +144,7 @@ async def test_veto_blocks_direct_release_archive_and_start_after_restart(tmp_pa
         await seed(ledger, clock)
         await status(ledger, "dirty", unpushed=True)
     async with opened(tmp_path, clock) as ledger:
+        assert ledger.claim_branches == {"alice"}
         clock.advance(60)
         await observe(ledger, clock)
         assert set(await tick(ledger, clock)) == {"#2"}
@@ -158,8 +159,14 @@ async def test_veto_blocks_direct_release_archive_and_start_after_restart(tmp_pa
                 "clear",
                 {"lane": "one", "waiting_on": "", "item": "#1", "unpushed": False},
             )
+        released = await ledger.execute(
+            OWNER, "release", "partial", {"lane": "one", "globs": ["src/b", "not-claimed"]}
+        )
+        assert [path["glob"] for path in released.result["claims"]] == ["src/b"]
+        assert ledger.claim_branches == {"alice"}
         await status(ledger, "clean", unpushed=False)
         await ledger.execute(OWNER, "release", "drop", CONFIRM)
+        assert not ledger.claim_branches
         with pytest.raises(LedgerError, match="already assigned"):
             await start(ledger, "bob", "ORG/demo#01")
 

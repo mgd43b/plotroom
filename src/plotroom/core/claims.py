@@ -266,8 +266,9 @@ async def release(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
         return await confirm_proposal(uow, lane, args["proposal"], patterns)
     released = [entry for entry in await uow.lane_claims(lane) if entry.glob in patterns]
     if released:
-        await uow.protect_local_work(lane, patterns)
-        await uow.delete_claims(lane, [entry.glob for entry in released])
+        globs = [entry.glob for entry in released]
+        await uow.protect_local_work(lane, globs)
+        await uow.delete_claims(lane, globs)
     return {"claims": [entry.render() for entry in released], "changed": bool(released)}
 
 

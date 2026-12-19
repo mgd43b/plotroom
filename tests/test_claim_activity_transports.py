@@ -36,8 +36,11 @@ async def test_signed_push_is_only_a_hint_and_missed_push_is_polled(
     timer = Clock()
     receiver, queues = await receiver_for({"demo": SECRET}, {"demo": REPO}, clock=timer)
     queue = queues["demo"]
-    queue.claim_branches = True
+    queue.claim_branches = {"alice"}
     queue.default_branch = "trunk"
+    unrelated = payload(REPO, ref="refs/heads/unmapped", after="d" * 40)
+    await Delivery(unrelated, event="push", signature=sign(unrelated)).to(receiver)
+    assert queue.pending == 0
     body = payload(REPO, ref="refs/heads/alice", after="e" * 40)
     for _ in range(2):
         delivery = await Delivery(body, event="push", signature=sign(body)).to(receiver)
@@ -152,6 +155,7 @@ token_file = "fixture"
             await call(
                 send, "claim", lane="one", globs=["a"], reason="editing", item="#1", branch="alice"
             )
+            assert ledger.claim_branches == {"alice"}
             await call(send, "lane_update", lane="one", waiting_on=None, item="#1", unpushed=True)
             invalid = await send(
                 message(
@@ -187,6 +191,7 @@ token_file = "fixture"
             await tick(ledger, clock)
             [proposal] = (await call(send, "next", kind="claim_release_proposal"))["items"]
             audit = await call(send, "release", lane="one", globs=["a"], proposal=proposal["id"])
+            assert not ledger.claim_branches
             assert audit["work_items"] == ["#1"]
             assert audit["worker_evidence"]["#1"]["message_at"]
     finally:

@@ -18,7 +18,7 @@ import hmac
 import json
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -191,7 +191,7 @@ def classify(
     payload: Mapping[str, Any],
     default_branch: str | None,
     *,
-    claim_branches: bool = False,
+    claim_branches: Set[str] = frozenset(),
 ) -> tuple[WakeTarget, ...]:
     """The refresh targets a verified delivery asks for. Only validated identifiers select reads;
     what is read is decided by the GitHub API, never by the payload."""
@@ -221,7 +221,7 @@ def classify(
         if not isinstance(ref, str) or not ref.startswith("refs/heads/"):
             return ()  # a tag push, or no branch at all
         branch = ref.removeprefix("refs/heads/")
-        hint = (WakeTarget(CLAIM_BRANCH, branch),) if claim_branches and branch else ()
+        hint = (WakeTarget(CLAIM_BRANCH, branch),) if branch in claim_branches else ()
         stated = _object(payload.get("repository")).get("default_branch")
         if default_branch is None or stated != default_branch or branch == default_branch:
             return (

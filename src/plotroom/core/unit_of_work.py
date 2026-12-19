@@ -181,7 +181,8 @@ class UnitOfWork:
             if item.unpushed
         }
 
-    async def refresh_claims(self, workers: frozenset[str]) -> None:
+    async def refresh_claims(self, workers: frozenset[str]) -> set[str] | None:
+        """Return mapped branch names for the wake filter to publish after commit."""
         if self.claim_policy and (
             self._tick or self.activity_changed or self._claims_changed or self._claim_pull_branches
         ):
@@ -201,6 +202,13 @@ class UnitOfWork:
                 from plotroom.core.work_items import refresh_idle_workers
 
                 await refresh_idle_workers(self, workers)
+            return {
+                link.branch
+                for paths in state.links.values()
+                for links in paths.values()
+                for link in links
+            }
+        return None
 
     @property
     def conflicts(self) -> ConflictWriter:

@@ -123,7 +123,7 @@ class WakeQueue:
         self.counters = counters if counters is not None else WakeCounters()
         self.now = now
         self._window = window
-        self.claim_branches = False
+        self.claim_branches: set[str] = set()
         self._main_ci = main_ci  # whether the project names the workflow that judges main
         self._seen: OrderedDict[str, float] = OrderedDict()
         self._open: dict[WakeTarget, None] = {}  # the window still collecting

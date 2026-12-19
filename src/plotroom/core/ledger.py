@@ -168,6 +168,7 @@ class Ledger:
         self._bridge_workers = bridge_workers
         self.github_repository = github_repository
         self.claim_policy = claim_policy
+        self.claim_branches: set[str] = set()
         self.read_claim_branches: (
             Callable[[list[str]], Awaitable[list[BranchObservation]]] | None
         ) = None
@@ -334,21 +335,12 @@ class Ledger:
             busy = await self.refresh_conflicts()
             await asyncio.sleep(0.1 if busy else 5)
 
-    async def claim_branches(self) -> list[str]:
-        """Only explicit, currently mapped branch names may drive API reads."""
-
-        async def branches(uow: UnitOfWork) -> list[str]:
-            state = await uow.activity.claim_evidence()
-            return sorted(
-                {
-                    link.branch
-                    for paths in state.links.values()
-                    for links in paths.values()
-                    for link in links
-                }
-            )
-
-        return await self.run("system", branches) if self.claim_policy else []
+    def _publish_claim_branches(self, branches: set[str] | None) -> None:
+        # WakeQueue shares this set. The writer publishes only committed mappings
+        # before waking waiters, including when the requesting client disconnected.
+        if branches is not None:
+            self.claim_branches.clear()
+            self.claim_branches.update(branches)
 
     async def observe_claims(self, reads: list[BranchObservation]) -> None:
         if not (policy := self.claim_policy):
@@ -731,7 +723,15 @@ class Ledger:
         if _check_role(role) == OBSERVER:
             raise LedgerError("forbidden", "role 'observer' may not write to the ledger")
 
+        branches: set[str] | None = None
+
+        def publish(result: T) -> None:
+            self._publish_claim_branches(branches)
+            if after_commit is not None:
+                after_commit(result)
+
         async def in_transaction(tx: Transaction) -> T:
+            nonlocal branches
             uow = UnitOfWork(
                 tx,
                 self._catalog.events,
@@ -744,7 +744,7 @@ class Ledger:
                 activity_repository=self.github_repository,
             )
             result = await work(uow)
-            await uow.refresh_claims(self._catalog.workers)
+            branches = await uow.refresh_claims(self._catalog.workers)
             await uow.refresh_conflicts()
             await uow.refresh_overlaps(
                 self.github_repository,
@@ -757,7 +757,7 @@ class Ledger:
             await uow.flush_item_changes()
             return result
 
-        return self._writer.enqueue(in_transaction, after_commit=after_commit)
+        return self._writer.enqueue(in_transaction, after_commit=publish)
 
     async def _session_scope(
         self, uow: UnitOfWork, role: str, checkout: SessionCheckout | None
@@ -842,6 +842,10 @@ class Ledger:
             raise LedgerError("invalid", f"{command}: arguments are nested too deeply") from None
         kind = command_kind(command)
         upstream_id = f"{role}:{request_id}"
+        branches: set[str] | None = None
+
+        def publish(_: CommandResult | None) -> None:
+            self._publish_claim_branches(branches)
 
         async def in_transaction(
             tx: Transaction,
@@ -849,6 +853,7 @@ class Ledger:
             check_only: bool = False,
             prepare: Callable[[UnitOfWork], Awaitable[None]] | None = None,
         ) -> CommandResult | None:
+            nonlocal branches
             uow = UnitOfWork(
                 tx,
                 self._catalog.events,
@@ -939,7 +944,7 @@ class Ledger:
                     await record_item_activity(
                         uow, receipt_event.event, target["lane"], target["item"]
                     )
-            await uow.refresh_claims(self._catalog.workers)
+            branches = await uow.refresh_claims(self._catalog.workers)
             await self._refresh_merge_controller(uow)
             await self._evaluate_triggers(tx)
             return CommandResult(result, False)
@@ -958,7 +963,7 @@ class Ledger:
                     raise
                 return replay
         try:
-            committed = await self._writer.submit(in_transaction)
+            committed = await self._writer.enqueue(in_transaction, after_commit=publish)
         except CheckBranches as check:
             # Authorization and replay precede the network read. Persist activity even if
             # the second authorization or the final evidence check refuses the release.
@@ -971,7 +976,9 @@ class Ledger:
             async def checked(uow: UnitOfWork) -> None:
                 uow.claim_reads = {read.branch: read for read in reads}
 
-            committed = await self._writer.submit(partial(in_transaction, prepare=checked))
+            committed = await self._writer.enqueue(
+                partial(in_transaction, prepare=checked), after_commit=publish
+            )
         except (HeadNotProjected, MergeNotProjected) as refusal:
             try:
                 projection = await (
@@ -987,7 +994,9 @@ class Ledger:
                 return replay
             try:
                 # The read row and the command commit together, so a refusal leaves neither.
-                committed = await self._writer.submit(partial(in_transaction, prepare=projection))
+                committed = await self._writer.enqueue(
+                    partial(in_transaction, prepare=projection), after_commit=publish
+                )
             except ProjectionRefusal:
                 # What the second run saw includes the rolled-back row.
                 moved = (

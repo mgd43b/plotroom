@@ -560,7 +560,7 @@ class GitHubDetailPoller:
     ) -> None:
         if not self.ledger.claim_policy or await self.cooling_down():
             return
-        branches = await self.ledger.claim_branches()
+        branches = sorted(self.ledger.claim_branches)
         if not branches:
             return
         if hints is not None:

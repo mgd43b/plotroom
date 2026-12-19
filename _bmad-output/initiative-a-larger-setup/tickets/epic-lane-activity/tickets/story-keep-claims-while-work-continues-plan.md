@@ -94,6 +94,8 @@ Quick and adversarial inspection identified seven high and two medium findings, 
 
 Additional regression checks cover a PR observed between two branch reads, removal of the quiet window while a veto is active, and the unchanged webhook queue constructor. No findings were deferred.
 
+Two PR review findings were confirmed and patched. Nondefault pushes for unrelated branches were entering the forced poll queue. The writer now publishes committed branch mappings on startup and after changes, so the webhook receiver filters the hint before scheduling. A release request containing a missing path could also trip another item’s veto. The guard and deletion now use the same matched paths. Regression tests reproduced both failures before the corrections.
+
 ## Design Notes
 
 Treat the first complete remote read as a baseline. An unchanged head does not renew the window. An open PR protects work through its lifetime. Revalidate ownership and evidence after external reads in the same transaction that releases work.
