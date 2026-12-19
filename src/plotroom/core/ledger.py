@@ -21,6 +21,7 @@ from plotroom.core.catalog import Catalog
 from plotroom.core.checklists import HeadMove, invalidate_checklist, moved_checklist_heads
 from plotroom.core.claims import PR_CLAIM_OVERLAP, TICKET_TREE_MOVE, Claim, sync_items
 from plotroom.core.commands import COMMAND_APPENDER, command_kind
+from plotroom.core.conflicts import REMERGE, WARNING, ConflictMonitor, set_candidate
 from plotroom.core.events import (
     AppendResult,
     Event,
@@ -58,6 +59,7 @@ from plotroom.core.main_red import JOB_LOGS
 from plotroom.core.merge_controller import ACTIVE_MERGE_ITEMS, reconcile_merge_controller
 from plotroom.core.merge_gate import (
     MAIN_CI_READ_EXPIRED,
+    AdvisedGateVerdict,
     GatePolicy,
     GateSnapshot,
     GateVerdict,
@@ -77,9 +79,10 @@ from plotroom.core.watchers import Watchers
 from plotroom.core.worker_ci import WORKER_CI_REFUSAL, PullCi, worker_slug
 from plotroom.core.writer import ProjectWriter
 from plotroom.ports.clock import Clock
+from plotroom.ports.conflicts import Candidate, ConflictChecker
 from plotroom.ports.search import MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_LENGTH, Search, SearchPage
 from plotroom.ports.session_reader import SessionEvent
-from plotroom.ports.store import Board, Store, Transaction
+from plotroom.ports.store import Board, ConflictStore, Store, Transaction
 from plotroom.ports.work_items import WorkItem, WorkItemSource
 
 _MAX_ARCHIVE_PREVIEW = 200
@@ -131,6 +134,7 @@ class Ledger:
         watcher_roles: tuple[str, ...] = (),
         wait_cap: int = 240,
         github_repository: str | None = None,
+        conflict_checker: ConflictChecker | None = None,
         merge_gate_policy: GatePolicy | None = None,
         github_tree_path: str | None = None,
         session_workers: Mapping[str, str] | None = None,
@@ -160,6 +164,11 @@ class Ledger:
         self._wait_cap = wait_cap
         self._bridge_workers = bridge_workers
         self.github_repository = github_repository
+        self._conflicts = None
+        if github_repository and conflict_checker:
+            if not isinstance(store, ConflictStore):
+                raise TypeError("configured store cannot read conflict advice")
+            self._conflicts = ConflictMonitor(github_repository, conflict_checker, store)
         self._merge_gate_policy = merge_gate_policy or GatePolicy()
         if self._merge_gate_policy.scale_mode:
             self._merge_gate_policy = replace(
@@ -298,10 +307,37 @@ class Ledger:
 
             await self.run("system", clear)
 
+    async def set_conflict_candidate(self, candidate: Candidate | None) -> None:
+        """Publish the queue builder's ordered pins, or withdraw its candidate."""
+        if self._conflicts:
+            await self.run(
+                "system",
+                partial(
+                    set_candidate, repo=self._conflicts.repo, candidate=candidate, withdraw=True
+                ),
+            )
+
+    async def refresh_conflicts(self) -> bool:
+        if not self._conflicts or self._first_walk_open:
+            return False
+        return await self._conflicts.refresh(self)
+
+    async def follow_conflicts(self) -> None:
+        while True:
+            busy = await self.refresh_conflicts()
+            await asyncio.sleep(0.1 if busy else 5)
+
     async def initialize_overlaps(self) -> None:
         """Materialize conflicts from facts already stored before the daemon opened."""
 
         async def restore(uow: UnitOfWork) -> None:
+            if self._conflicts:
+                await set_candidate(uow, self._conflicts.repo, None)
+            else:
+                for subject in await uow.active_item_subjects(WARNING):
+                    await uow.clear_item(WARNING, subject)
+                for subject in await uow.active_item_subjects(REMERGE):
+                    await uow.retire_item(REMERGE, subject)
             if self.github_repository is None:
                 for kind in (PR_CLAIM_OVERLAP, TICKET_TREE_MOVE):
                     await sync_items(uow, kind, {})
@@ -656,8 +692,10 @@ class Ledger:
                 role=role,
                 items=self._catalog.items,
                 search=self._search,
+                conflict_repository=self._conflicts.repo if self._conflicts else None,
             )
             result = await work(uow)
+            await uow.refresh_conflicts()
             await uow.refresh_overlaps(
                 self.github_repository,
                 self._github_tree_path,
@@ -764,6 +802,7 @@ class Ledger:
                 append_role=COMMAND_APPENDER,
                 items=self._catalog.items,
                 search=self._search,
+                conflict_repository=self._conflicts.repo if self._conflicts else None,
             )
             recorded = await uow.find_event("core", kind, upstream_id)
             receipt = recorded.fields if recorded is not None else None
@@ -813,6 +852,7 @@ class Ledger:
             result = await registered.handler(uow, copy.deepcopy(target))
             if not isinstance(result, dict) or not is_json(result):  # pyright: ignore[reportUnnecessaryIsInstance]
                 raise TypeError(f"command {command!r} must return a JSON object")
+            await uow.refresh_conflicts()
             await uow.refresh_overlaps(
                 self.github_repository,
                 self._github_tree_path,
@@ -1310,6 +1350,7 @@ class Ledger:
         *,
         expected_head_sha: str | None = None,
         expected_main_sha: str | None = None,
+        conflict_offset: int = 0,
     ) -> GateVerdict:
         if role == OBSERVER and (expected_head_sha is not None or expected_main_sha is not None):
             raise LedgerError("forbidden", "role 'observer' may only read the stored merge gate")
@@ -1320,19 +1361,32 @@ class Ledger:
         if not 1 <= pr <= 2**63 - 1:
             raise LedgerError("invalid", "pr must be a positive SQLite integer")
 
+        if not 0 <= conflict_offset <= 2**63 - 1:
+            raise LedgerError("invalid", "conflict_offset must be nonnegative")
+
         async def current() -> GateSnapshot:
-            return self.gate_availability(
-                await self._store.read_merge_gate(self.github_repository, pr)
-            )
+            if self._conflicts:
+                snapshot = await self._conflicts.store.read_merge_gate(
+                    self.github_repository, pr, conflict_offset=conflict_offset
+                )
+            else:
+                snapshot = await self._store.read_merge_gate(self.github_repository, pr)
+            return self.gate_availability(snapshot)
 
         def judge(snapshot: GateSnapshot) -> GateVerdict:
-            return evaluate_gate(
+            verdict = evaluate_gate(
                 snapshot,
                 self._merge_gate_policy,
                 self._clock.now(),
                 expected_head_sha=expected_head_sha,
                 expected_main_sha=expected_main_sha,
             )
+
+            if snapshot.textual_conflicts is not None:
+                return AdvisedGateVerdict(
+                    **vars(verdict), textual_conflicts=snapshot.textual_conflicts
+                )
+            return verdict
 
         def permits_confirmation(verdict: GateVerdict) -> bool:
             return verdict.verdict == "MERGE" or verdict.reasons == (MAIN_CI_READ_EXPIRED,)
@@ -1384,6 +1438,14 @@ class Ledger:
                 ambiguous_lane=latest.ambiguous_lane,
                 github_unavailable=latest.github_unavailable,
                 detail_capacity_exceeded=latest.detail_capacity_exceeded,
+                textual_conflicts=latest.textual_conflicts
+                if projected is not None
+                and live is not None
+                and all(
+                    projected.attributes.get(key) == live.attributes.get(key)
+                    for key in ("branch", "head_sha")
+                )
+                else None,
             )
         )
 

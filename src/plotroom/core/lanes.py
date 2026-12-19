@@ -297,7 +297,14 @@ async def start_lane(
     uow.pull_overlaps_changed()
     if refresh_idle:
         await refresh_idle_workers(uow, workers)
-    return lane.render()
+    result = lane.render()
+    if uow.conflict_repository:
+        from plotroom.core.conflicts import WARNING
+
+        await uow.refresh_conflicts()
+        if item := await uow.active_item(WARNING, f"lane:{lane.id}"):
+            result["textual_conflicts"] = item.context["comparisons"]
+    return result
 
 
 async def lane_finished(uow: UnitOfWork, lane_id: str) -> bool:

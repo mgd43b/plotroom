@@ -17,6 +17,7 @@ from plotroom.adapters.store_sqlite import (
     budgets_sql,
     checklists_sql,
     claims_sql,
+    conflicts_sql,
     embedding_sql,
     github_sql,
     goals_sql,
@@ -40,6 +41,7 @@ from plotroom.core.lanes import Lane
 from plotroom.core.log_retention import KeptLog
 from plotroom.core.next_items import Item
 from plotroom.core.search_sources import event_record
+from plotroom.ports.conflicts import Candidate, Comparison, Landing, Result
 from plotroom.ports.search import (
     BackfillPage,
     BackfillPosition,
@@ -172,6 +174,32 @@ class SqliteTransaction:
         if self._expired:
             raise RuntimeError("this transaction has ended; a retained handle cannot write")
         return self._connection
+
+    async def conflict_candidate(self, repo: str) -> Candidate | None:
+        return await conflicts_sql.candidate(self._live(), repo)
+
+    async def set_candidate(
+        self, repo: str, value: Candidate | None, *, withdraw: bool = False
+    ) -> None:
+        await conflicts_sql.set_candidate(self._live(), repo, value, withdraw=withdraw)
+
+    async def prune_conflicts(self, repo: str, branch: str, tip: str, queue: str) -> None:
+        await conflicts_sql.prune(self._live(), repo, branch, tip, queue)
+
+    async def save_comparisons(self, repo: str, rows: list[tuple[Comparison, Result]]) -> None:
+        await conflicts_sql.save(self._live(), repo, rows)
+
+    async def conflict_cache(self, repo: str, pr: int | None) -> dict[tuple[int, int], Result]:
+        return await conflicts_sql.cache(self._live(), repo, pr)
+
+    async def conflict_warnings(self, repo: str) -> list[tuple[int, list[int]]]:
+        return await conflicts_sql.warnings(self._live(), repo)
+
+    async def pending_landings(self, repo: str, offset: int, limit: int) -> list[Landing]:
+        return await conflicts_sql.pending(self._live(), repo, offset, limit)
+
+    async def claim_landing(self, repo: str, landing: Landing) -> bool:
+        return await conflicts_sql.claim_landing(self._live(), repo, landing)
 
     async def find_event(self, source: str, kind: str, upstream_id: str) -> Event | None:
         result = await self._live().execute(

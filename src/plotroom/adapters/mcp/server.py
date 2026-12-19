@@ -424,6 +424,7 @@ def build_app(
         pr: int,
         expected_head_sha: str | None = None,
         expected_main_sha: str | None = None,
+        conflict_offset: int = 0,
     ) -> dict[str, Any]:
         """Read the current merge readiness, checked head, and observation watermark for a PR."""
         try:
@@ -435,6 +436,7 @@ def build_app(
                 pr,
                 expected_head_sha=expected_head_sha,
                 expected_main_sha=expected_main_sha,
+                conflict_offset=conflict_offset,
             )
             return ok(asdict(verdict))
         except LedgerError as exc:
