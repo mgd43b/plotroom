@@ -9,6 +9,7 @@ from plotroom.core.issue_refs import issue_key
 
 if TYPE_CHECKING:
     from plotroom.core.lanes import Lane
+    from plotroom.core.unit_of_work import UnitOfWork
 
 
 @dataclass(frozen=True)
@@ -105,3 +106,22 @@ class BranchActivity:
         ):
             return BranchActivity(read, self.quiet_since)
         return BranchActivity(read, read.as_of)
+
+
+async def record_item_activity(uow: UnitOfWork, event: Event, lane_id: str, ref: str) -> None:
+    """Project only a newly accepted, authenticated report. Independent of quiet-window ticks."""
+    lane = await uow.find_lane(lane_id)
+    if not lane or uow.role != f"worker:{lane.worker}":
+        raise LedgerError("forbidden", "the reporting worker must own this lane")
+    item = ItemActivity.for_item(uow.activity_repository, lane, ref)
+    state = await uow.activity.claim_evidence()
+    current = state.items.get(lane_id, {}).get(item.item, item)
+    updated = current.reported(event)
+    if updated.unpushed and uow.claim_policy:
+        from plotroom.core.claim_release import held_assignments
+
+        held = await held_assignments(uow, uow.claim_policy)
+        if any(other != lane_id for other in held.get(item.item, ())):
+            raise LedgerError("conflict", "item is held by another lane")
+    await uow.activity.save_item_activity(updated)
+    uow.activity_changed = True

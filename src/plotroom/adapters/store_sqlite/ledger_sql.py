@@ -16,6 +16,7 @@ from plotroom.adapters.store_sqlite import (
     backfill_sql,
     budgets_sql,
     checklists_sql,
+    claim_activity_sql,
     claims_sql,
     conflicts_sql,
     embedding_sql,
@@ -32,6 +33,8 @@ from plotroom.adapters.store_sqlite import (
 )
 from plotroom.core.actions import Action
 from plotroom.core.ask_checks import Ask, IssueComment
+from plotroom.core.claim_activity import BranchActivity, ItemActivity
+from plotroom.core.claim_release import ClaimEvidence
 from plotroom.core.claims import Claim
 from plotroom.core.events import Event
 from plotroom.core.github import FetchCursor, FetchRetry, PullRequest
@@ -40,6 +43,7 @@ from plotroom.core.goal_projection import StoredGoal
 from plotroom.core.lanes import Lane
 from plotroom.core.log_retention import KeptLog
 from plotroom.core.next_items import Item
+from plotroom.core.quiet_window import ClaimLink
 from plotroom.core.search_sources import event_record
 from plotroom.ports.conflicts import Candidate, Comparison, Landing, Result
 from plotroom.ports.search import (
@@ -417,6 +421,18 @@ class SqliteTransaction:
 
     async def active_lanes(self) -> list[Lane]:
         return await lanes_sql.board_lanes(self._live(), "orchestrator")
+
+    async def claim_evidence(self, repository: str | None = None) -> ClaimEvidence:
+        return await claim_activity_sql.evidence(self._live(), repository)
+
+    async def link_claims(self, lane: str, globs: list[str], link: ClaimLink) -> None:
+        await claim_activity_sql.link_claims(self._live(), lane, globs, link)
+
+    async def save_item_activity(self, item: ItemActivity) -> None:
+        await claim_activity_sql.save_item(self._live(), item)
+
+    async def save_branch_activity(self, activity: BranchActivity) -> None:
+        await claim_activity_sql.save_branch(self._live(), activity)
 
     async def lane_claims(self, lane: str | None = None) -> list[Claim]:
         return await claims_sql.read_claims(self._live(), "orchestrator", lane)

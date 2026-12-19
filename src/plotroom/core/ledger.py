@@ -19,6 +19,8 @@ from plotroom.core.ask_checks import DEFAULT_ASK_STALE_DAYS
 from plotroom.core.briefs import BRIEF, BriefSettings
 from plotroom.core.catalog import Catalog
 from plotroom.core.checklists import HeadMove, invalidate_checklist, moved_checklist_heads
+from plotroom.core.claim_activity import BranchActivity, BranchObservation, record_item_activity
+from plotroom.core.claim_release import RELEASE_PROPOSAL, CheckBranches, ClaimPolicy
 from plotroom.core.claims import PR_CLAIM_OVERLAP, TICKET_TREE_MOVE, Claim, sync_items
 from plotroom.core.commands import COMMAND_APPENDER, command_kind
 from plotroom.core.conflicts import REMERGE, WARNING, ConflictMonitor, set_candidate
@@ -135,6 +137,7 @@ class Ledger:
         wait_cap: int = 240,
         github_repository: str | None = None,
         conflict_checker: ConflictChecker | None = None,
+        claim_policy: ClaimPolicy | None = None,
         merge_gate_policy: GatePolicy | None = None,
         github_tree_path: str | None = None,
         session_workers: Mapping[str, str] | None = None,
@@ -164,6 +167,10 @@ class Ledger:
         self._wait_cap = wait_cap
         self._bridge_workers = bridge_workers
         self.github_repository = github_repository
+        self.claim_policy = claim_policy
+        self.read_claim_branches: (
+            Callable[[list[str]], Awaitable[list[BranchObservation]]] | None
+        ) = None
         self._conflicts = None
         if github_repository and conflict_checker:
             if not isinstance(store, ConflictStore):
@@ -327,10 +334,50 @@ class Ledger:
             busy = await self.refresh_conflicts()
             await asyncio.sleep(0.1 if busy else 5)
 
+    async def claim_branches(self) -> list[str]:
+        """Only explicit, currently mapped branch names may drive API reads."""
+
+        async def branches(uow: UnitOfWork) -> list[str]:
+            state = await uow.activity.claim_evidence()
+            return sorted(
+                {
+                    link.branch
+                    for paths in state.links.values()
+                    for links in paths.values()
+                    for link in links
+                }
+            )
+
+        return await self.run("system", branches) if self.claim_policy else []
+
+    async def observe_claims(self, reads: list[BranchObservation]) -> None:
+        if not (policy := self.claim_policy):
+            return
+
+        async def record(uow: UnitOfWork) -> None:
+            state = await uow.activity.claim_evidence(policy.repository)
+            for read in reads:
+                if read.repository != policy.repository:
+                    raise LedgerError("invalid", "wrong claim repository")
+                prior = state.branches.get(read.branch, BranchActivity())
+                current = prior.observe(read, fresh_for=policy.fresh_for)
+                if current != prior:
+                    await uow.activity.save_branch_activity(current)
+                    state.branches[read.branch] = current
+                    if current.quiet_since != prior.quiet_since:
+                        uow.activity_changed = True
+
+        await self.run("system", record)
+
     async def initialize_overlaps(self) -> None:
         """Materialize conflicts from facts already stored before the daemon opened."""
 
         async def restore(uow: UnitOfWork) -> None:
+            if self.claim_policy:
+                uow.activity_changed = True
+            elif RELEASE_PROPOSAL.name in self._catalog.items:
+                for subject in await uow.active_item_subjects(RELEASE_PROPOSAL.name):
+                    await uow.clear_item(RELEASE_PROPOSAL.name, subject)
             if self._conflicts:
                 await set_candidate(uow, self._conflicts.repo, None)
             else:
@@ -693,8 +740,11 @@ class Ledger:
                 items=self._catalog.items,
                 search=self._search,
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
+                claim_policy=self.claim_policy,
+                activity_repository=self.github_repository,
             )
             result = await work(uow)
+            await uow.refresh_claims(self._catalog.workers)
             await uow.refresh_conflicts()
             await uow.refresh_overlaps(
                 self.github_repository,
@@ -725,6 +775,7 @@ class Ledger:
         role: str,
         report: SessionEvent,
         *,
+        item: str | None = None,
         lane: str | None = None,
         session_worker: str | None = None,
         checkout: SessionCheckout | None = None,
@@ -733,9 +784,13 @@ class Ledger:
 
         async def record(uow: UnitOfWork) -> AppendResult:
             scope = await self._session_scope(uow, role, checkout)
-            return await record_claude(
-                uow, report, lane=lane, session_worker=session_worker, scope=scope
+            result = await record_claude(
+                uow, report, lane=lane, session_worker=session_worker, scope=scope, item=item
             )
+            if result.created and item is not None:
+                assert result.event.lane_id is not None
+                await record_item_activity(uow, result.event, result.event.lane_id, item)
+            return result
 
         return await self.run(role, record)
 
@@ -803,6 +858,8 @@ class Ledger:
                 items=self._catalog.items,
                 search=self._search,
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
+                claim_policy=self.claim_policy,
+                activity_repository=self.github_repository,
             )
             recorded = await uow.find_event("core", kind, upstream_id)
             receipt = recorded.fields if recorded is not None else None
@@ -864,7 +921,7 @@ class Ledger:
                     command, upstream_id, {"args": target, "result": result}
                 )
             else:
-                await uow.append(
+                receipt_event = await uow.append(
                     NewEvent(
                         source="core",
                         kind=kind,
@@ -878,6 +935,11 @@ class Ledger:
                         lane_id=target["lane"] if registered.lane_scoped else None,
                     )
                 )
+                if command == "lane_update" and "item" in target:
+                    await record_item_activity(
+                        uow, receipt_event.event, target["lane"], target["item"]
+                    )
+            await uow.refresh_claims(self._catalog.workers)
             await self._refresh_merge_controller(uow)
             await self._evaluate_triggers(tx)
             return CommandResult(result, False)
@@ -897,6 +959,19 @@ class Ledger:
                 return replay
         try:
             committed = await self._writer.submit(in_transaction)
+        except CheckBranches as check:
+            # Authorization and replay precede the network read. Persist activity even if
+            # the second authorization or the final evidence check refuses the release.
+            reads = (
+                await self.read_claim_branches(check.branches) if self.read_claim_branches else []
+            )
+            if reads:
+                await self.observe_claims(reads)
+
+            async def checked(uow: UnitOfWork) -> None:
+                uow.claim_reads = {read.branch: read for read in reads}
+
+            committed = await self._writer.submit(partial(in_transaction, prepare=checked))
         except (HeadNotProjected, MergeNotProjected) as refusal:
             try:
                 projection = await (

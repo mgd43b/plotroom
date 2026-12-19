@@ -1404,3 +1404,36 @@ async def test_textual_conflict_upgrade_preserves_populated_ledger_and_backup(
                         assert not db.execute(f"SELECT * FROM {table}").fetchall()
     finally:
         await store.close()
+
+
+async def test_claim_upgrade_backs_up_unmapped_claims_without_inventing_evidence(
+    tmp_path: Path,
+) -> None:
+    prior = alembic_config(_migrations_at(tmp_path / "before-activity", "0033"))
+    store = SqliteStore("demo", tmp_path)
+    try:
+        await upgrade_to_head(store._engine, prior)  # pyright: ignore[reportPrivateUsage]
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute(
+                "INSERT INTO lanes (id, worker, work_items, branch, state) VALUES ('lane', 'dev', ?, 'work', 'active')",
+                (json.dumps(["#1", "#2"]),),
+            )
+            db.execute("INSERT INTO lane_claims VALUES ('lane', 'src/**', 'editing')")
+        await store.migrate()
+        [backup] = (tmp_path / "migration-backups").glob("demo.db.pre-migration-*.bak")
+        for path in (backup, store.path):
+            with closing(sqlite3.connect(path)) as db:
+                assert db.execute("SELECT * FROM lane_claims").fetchall() == [
+                    ("lane", "src/**", "editing")
+                ]
+                assert json.loads(db.execute("SELECT work_items FROM lanes").fetchone()[0]) == [
+                    "#1",
+                    "#2",
+                ]
+                (revision,) = db.execute("SELECT version_num FROM alembic_version").fetchone()
+                assert revision == ("0033" if path == backup else head_revision())
+                if path == store.path:
+                    for table in ("claim_links", "item_activity", "branch_activity"):
+                        assert not db.execute(f"SELECT * FROM {table}").fetchall()
+    finally:
+        await store.close()

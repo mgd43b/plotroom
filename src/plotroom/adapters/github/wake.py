@@ -39,6 +39,7 @@ ALL_STARTS = MAX_STARTS + MAIN_STARTS
 ALL_REQUESTS = MAX_REQUESTS + MAIN_REQUESTS
 
 # Target kinds: what a forced poll reads.
+CLAIM_BRANCH = "claim_branch"
 PULL = "pull"  # key: PR number
 REVIEWS = "reviews"  # key: PR number
 CHECKS = "checks"  # key: head SHA
@@ -122,6 +123,7 @@ class WakeQueue:
         self.counters = counters if counters is not None else WakeCounters()
         self.now = now
         self._window = window
+        self.claim_branches = False
         self._main_ci = main_ci  # whether the project names the workflow that judges main
         self._seen: OrderedDict[str, float] = OrderedDict()
         self._open: dict[WakeTarget, None] = {}  # the window still collecting

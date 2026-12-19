@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from plotroom.core.actions import Action
 from plotroom.core.asks import reconcile_asks
 from plotroom.core.budgets import BUDGET_ITEM, BUDGET_THRESHOLD, Budget
+from plotroom.core.claim_activity import BranchObservation
+from plotroom.core.claim_release import ClaimPolicy, reconcile_proposals
 from plotroom.core.claims import Claim, reconcile_claim_pairs
 from plotroom.core.conflicts import reconcile
 from plotroom.core.events import (
@@ -66,7 +68,7 @@ from plotroom.ports.search import (
     SearchBackfill,
     SearchRecord,
 )
-from plotroom.ports.store import ConflictWriter, Transaction
+from plotroom.ports.store import ClaimWriter, ConflictWriter, Transaction
 from plotroom.ports.work_items import WorkItem
 
 if TYPE_CHECKING:
@@ -125,8 +127,15 @@ class UnitOfWork:
         id_factory: Callable[[], str] = new_event_id,
         search: Search | None = None,
         conflict_repository: str | None = None,
+        claim_policy: ClaimPolicy | None = None,
+        activity_repository: str | None = None,
     ) -> None:
         self._tx = tx
+        self.claim_policy = claim_policy
+        self.activity_repository = activity_repository
+        self.claim_reads: dict[str, BranchObservation] | None = None
+        self.activity_changed = False
+        self._claim_pull_branches: set[str] = set()
         self.conflict_repository = conflict_repository
         self._conflicts_changed = False
         self._read_pulls: dict[int, PullRequest | None] = {}
@@ -149,6 +158,49 @@ class UnitOfWork:
         self._tick = False
         self._quiet_items = False
         self._quiet_last: dict[str, Item] = {}
+
+    @property
+    def activity(self) -> ClaimWriter:
+        if not isinstance(self._tx, ClaimWriter):
+            raise TypeError("configured store cannot record claim activity")
+        return self._tx
+
+    async def protect_local_work(self, lane: str, paths: Collection[str] | None) -> None:
+        # A configuration change cannot stand in for a worker clearing its report.
+        if isinstance(self._tx, ClaimWriter):
+            (await self.activity.claim_evidence()).guard_release(lane, paths)
+
+    async def saved_vetoes(self) -> set[tuple[str, str]]:
+        if not isinstance(self._tx, ClaimWriter):
+            return set()
+        state = await self.activity.claim_evidence()
+        return {
+            (lane, key)
+            for lane, items in state.items.items()
+            for key, item in items.items()
+            if item.unpushed
+        }
+
+    async def refresh_claims(self, workers: frozenset[str]) -> None:
+        if self.claim_policy and (
+            self._tick or self.activity_changed or self._claims_changed or self._claim_pull_branches
+        ):
+            state = await self.activity.claim_evidence(self.claim_policy.repository)
+            # A PR might both open and close between two branch reads. Even when
+            # it has already closed, require a new complete branch observation.
+            for branch in self._claim_pull_branches.intersection(state.branches):
+                prior = state.branches[branch]
+                if prior.quiet_since is not None:
+                    change = BranchObservation(self.claim_policy.repository, branch, self.now())
+                    state.branches[branch] = prior.observe(
+                        change, fresh_for=self.claim_policy.fresh_for
+                    )
+                    await self.activity.save_branch_activity(state.branches[branch])
+            await reconcile_proposals(self, self.claim_policy, state, tick=self._tick)
+            if self.activity_changed or self._claims_changed:
+                from plotroom.core.work_items import refresh_idle_workers
+
+                await refresh_idle_workers(self, workers)
 
     @property
     def conflicts(self) -> ConflictWriter:
@@ -342,8 +394,20 @@ class UnitOfWork:
         prior = None
         if pull.repository == self.conflict_repository and pull.number in self._read_pulls:
             prior = self._read_pulls.pop(pull.number)
-        elif observe or compare:
+        elif observe or compare or self.claim_policy:
             prior = await self._tx.pull_request(pull.repository, pull.number)
+        if self.claim_policy and (prior is None or _pull_pins(prior) != _pull_pins(pull)):
+            for version in (prior, pull):
+                if (
+                    version
+                    and version.state == "open"
+                    and (
+                        not version.head_repository
+                        or version.head_repository.casefold()
+                        == self.claim_policy.repository.casefold()
+                    )
+                ):
+                    self._claim_pull_branches.add(version.branch)
         if compare and (prior is None or _pull_pins(prior) != _pull_pins(pull)):
             self._conflicts_changed = True
         if observe:
@@ -473,6 +537,7 @@ class UnitOfWork:
         if self.conflict_repository and not self._conflicts_changed:
             old = await self._tx.find_lane(lane.id)
             self._conflicts_changed = old is None or _lane_routing(old) != _lane_routing(lane)
+        self.activity_changed = True
         await self._tx.save_lane(lane)
         self.all_merge_pulls = True
 
@@ -506,12 +571,15 @@ class UnitOfWork:
         return replace(checklist, steps=steps)
 
     async def save_checklist(self, checklist: Checklist) -> None:
+        self.activity_changed = True
         await self._tx.save_checklist(checklist)
 
     async def set_checklist_step_completion(
         self, lane: str, version: int, step: str, completion_ref: str
     ) -> bool:
-        return await self._tx.set_checklist_step_completion(lane, version, step, completion_ref)
+        changed = await self._tx.set_checklist_step_completion(lane, version, step, completion_ref)
+        self.activity_changed |= changed
+        return changed
 
     async def follow_up_steps(self, lane: str) -> tuple[FollowUpStep, ...]:
         steps = await self._tx.follow_up_steps(lane)

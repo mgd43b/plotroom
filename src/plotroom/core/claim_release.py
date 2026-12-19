@@ -3,7 +3,7 @@
 import json
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -150,13 +150,17 @@ async def _eligible(
     return candidates
 
 
-async def reconcile_proposals(uow: UnitOfWork, policy: ClaimPolicy, state: ClaimEvidence) -> None:
+async def reconcile_proposals(
+    uow: UnitOfWork, policy: ClaimPolicy, state: ClaimEvidence, *, tick: bool = True
+) -> None:
     """Only a tick opens proposals. Never reuse consent after the evidence changes."""
     desired = await _eligible(uow, policy, state)
     kind = RELEASE_PROPOSAL.name
     for current in await uow.active_items(kind):
         if desired.get(current.subject_ref) != current.context:
             await uow.clear_item(kind, current.subject_ref)
+    if not tick:
+        return
     for subject, context in desired.items():
         await uow.raise_item(kind, subject, f"worker:{context['worker']}", context)
 
@@ -177,6 +181,8 @@ async def confirm_release(
 
     The handler returns this evidence in its ordinary, replay-safe command receipt.
     """
+    from plotroom.core.lanes import save_lane_items
+
     lane = await uow.find_lane(lane_id)
     if lane is None or uow.role not in ("orchestrator", f"worker:{lane.worker}"):
         raise LedgerError("forbidden", "confirmation requires the lane owner or orchestrator")
@@ -217,7 +223,7 @@ async def confirm_release(
         ref for ref in lane.work_items if issue_key(policy.repository, ref) not in worker_evidence
     )
     await uow.delete_claims(lane_id, context["globs"])
-    await uow.save_lane(replace(lane, work_items=remaining))
+    await save_lane_items(uow, lane, remaining)
     await uow.clear_item(item.kind, item.subject_ref)
     return {
         **context,
@@ -227,3 +233,89 @@ async def confirm_release(
         "worker_evidence": worker_evidence,
         "branch_evidence": branch_evidence,
     }
+
+
+class CheckBranches(Exception):
+    """An authorized confirmation needs a live read outside the writer."""
+
+    def __init__(self, branches: list[str]) -> None:
+        super().__init__("check current branch evidence")
+        self.branches = branches
+
+
+async def confirm_proposal(
+    uow: UnitOfWork, lane: str, proposal: str, patterns: set[str]
+) -> dict[str, Any]:
+    policy = uow.claim_policy
+    item = await uow.find_item(proposal)
+    if (
+        policy is None
+        or item is None
+        or item.kind != RELEASE_PROPOSAL.name
+        or item.state != "open"
+        or item.context["lane"] != lane
+        or set(item.context["globs"]) != patterns
+    ):
+        raise LedgerError("conflict", "release proposal must match the lane and all paths")
+    if uow.claim_reads is None:
+        raise CheckBranches(item.context["branches"])
+    evidence = await uow.activity.claim_evidence(policy.repository)
+    audit = await confirm_release(uow, policy, evidence, lane, proposal, uow.claim_reads)
+    return {"changed": True, **audit}
+
+
+async def held_assignments(uow: UnitOfWork, policy: ClaimPolicy) -> dict[str, list[str]]:
+    """One eligibility decision for both next and lane_start inside their transactions."""
+    evidence = await uow.activity.claim_evidence()
+    paths: dict[str, list[str]] = defaultdict(list)
+    for claim in await uow.lane_claims():
+        paths[claim.lane].append(claim.glob)
+    holders: dict[str, list[str]] = defaultdict(list)
+    for lane in await uow.active_lanes():
+        if not lane.work_items:
+            continue
+        checklist = await uow.find_checklist(lane.id)
+        for key in evidence.held(
+            lane,
+            policy.repository,
+            paths[lane.id],
+            finished=checklist is not None and checklist.finished,
+        ):
+            holders[key].append(lane.id)
+    return holders
+
+
+async def bind_claim(
+    uow: UnitOfWork, lane_id: str, paths: list[str], ref: str, branch: str | None
+) -> bool:
+    from plotroom.core.lanes import owner_of_branch
+
+    policy = uow.claim_policy
+    if not policy:
+        raise LedgerError("invalid", "item mappings require claim_quiet_seconds")
+    lane = await uow.find_lane(lane_id)
+    assert lane is not None
+    name = lane.branch if branch is None else branch
+    if (
+        not name.strip()
+        or any(part in ("", ".", "..") for part in name.split("/"))
+        or owner_of_branch(await uow.active_lanes(), name) != lane
+    ):
+        raise LedgerError("conflict", "claim branch must belong to exactly this lane")
+    item = ItemActivity.for_item(policy.repository, lane, ref)
+    if any(other != lane.id for other in (await held_assignments(uow, policy)).get(item.item, ())):
+        raise LedgerError("conflict", "item is held by another lane")
+    state = await uow.activity.claim_evidence()
+    mapping = state.links.get(lane.id, {})
+    new = [
+        path
+        for path in paths
+        if not any(link.item == item.item and link.branch == name for link in mapping.get(path, ()))
+    ]
+    if not new:
+        return False
+    if item.item not in state.items.get(lane.id, {}):
+        await uow.activity.save_item_activity(item)
+    await uow.activity.link_claims(lane.id, new, ClaimLink(item.item, name, uow.now()))
+    uow.activity_changed = True
+    return True

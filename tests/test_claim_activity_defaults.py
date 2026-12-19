@@ -42,6 +42,7 @@ repository = "fixture/repo"
     config = load_config(settings, {})
     github = config.github["demo"]
     assert github.api_url == "https://api.github.com"
+    assert github.claim_quiet_seconds is None
     workers = config.workers["demo"]
     clock = FixedClock()
     config.data_dir.mkdir()

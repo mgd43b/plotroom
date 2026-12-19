@@ -42,7 +42,6 @@ def window() -> Window:
 @pytest.fixture
 async def writer(window: Window) -> AsyncIterator[Ledger]:
     catalog = build_catalog(frozenset({"alice", "bob", "carol"}), github_repository=REPO)
-    catalog.register_item(RELEASE_PROPOSAL)
     ledger = Ledger(MemoryStore(), catalog, window.clock, github_repository=REPO)
     ledger.start()
 

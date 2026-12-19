@@ -12,6 +12,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from types import FrameType
@@ -81,6 +82,7 @@ from plotroom.app.tokens import TokenRegistry
 from plotroom.core.actions import SWITCHBOARD_SEND
 from plotroom.core.ask_checks import DEFAULT_ASK_STALE_DAYS
 from plotroom.core.catalog import build_catalog, register_bridge
+from plotroom.core.claim_release import ClaimPolicy
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.ledger import Ledger
 from plotroom.core.routing import seed_routes
@@ -648,6 +650,13 @@ class Daemon:
             wait_cap=self._config.wait_cap,
             github_repository=repository,
             merge_gate_policy=github.merge_gate_policy if github is not None else None,
+            claim_policy=ClaimPolicy(
+                github.repository,
+                timedelta(seconds=github.claim_quiet_seconds),
+                timedelta(seconds=max(2 * github.poll_seconds, self._config.tick_seconds)),
+            )
+            if github and github.claim_quiet_seconds
+            else None,
             conflict_checker=GitConflicts(github.conflict_mirror)
             if github and github.conflict_mirror
             else None,
@@ -741,6 +750,7 @@ class Daemon:
                 wake = WakeQueue(
                     self._webhook_counters, main_ci=github.merge_gate_policy.ci_workflow is not None
                 )
+                wake.claim_branches = project.ledger.claim_policy is not None
                 self._wake_queues[project_id] = wake
                 # Resolved in the background, never by a request; owned by the runtime.
                 inputs.append(partial(self._webhook_keys.resolve, project_id))
@@ -771,6 +781,7 @@ class Daemon:
                 ci_workflow=github.merge_gate_policy.ci_workflow,
             )
             project.ledger.confirm_merge_gate = details.confirm_gate
+            project.ledger.read_claim_branches = details.confirm_claim_branches
             project.ledger.read_open_pull = details.read_open_pull
             project.ledger.read_pull = details.read_pull
             project.ledger.read_head_merge = details.read_head_merge

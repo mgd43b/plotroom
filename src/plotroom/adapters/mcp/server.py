@@ -600,6 +600,7 @@ def build_app(
         lane: str | None = None,
         upstream_id: str | None = None,
         turn_index: int | None = None,
+        item: str | None = None,
     ) -> dict[str, Any]:
         """Report a Claude turn or session message from an authenticated project session."""
         caller = _project_request(ctx)
@@ -613,6 +614,7 @@ def build_app(
                 report,
                 lane=lane,
                 session_worker=session_worker,
+                item=item,
                 checkout=caller.checkout,
             )
         except LedgerError as exc:
@@ -695,14 +697,16 @@ def build_app(
         lane: str,
         waiting_on: str | None,
         request_id: str,
+        item: str | None = None,
+        unpushed: StrictBool | None = None,
     ) -> dict[str, Any]:
-        """Report who the lane is waiting on. Pass null when it can continue."""
-        return await execute_command(
-            ctx,
-            "lane_update",
-            request_id,
-            {"lane": lane, "waiting_on": waiting_on or ""},
-        )
+        """Report a wait or a worker heartbeat for one item. Only explicit false clears unpushed."""
+        args: dict[str, Any] = {"lane": lane, "waiting_on": waiting_on or ""}
+        if item is not None:
+            args["item"] = item
+        if unpushed is not None:
+            args["unpushed"] = unpushed
+        return await execute_command(ctx, "lane_update", request_id, args)
 
     @server.tool()
     async def lane_branch(  # pyright: ignore[reportUnusedFunction]
@@ -892,19 +896,35 @@ def build_app(
 
     @server.tool()
     async def claim(  # pyright: ignore[reportUnusedFunction]
-        ctx: Context[Any, Request], lane: str, globs: list[str], reason: str, request_id: str
+        ctx: Context[Any, Request],
+        lane: str,
+        globs: list[str],
+        reason: str,
+        request_id: str,
+        item: str | None = None,
+        branch: str | None = None,
     ) -> dict[str, Any]:
-        """Claim one or more paths for a lane and record the reason."""
-        return await execute_command(
-            ctx, "claim", request_id, {"lane": lane, "globs": globs, "reason": reason}
-        )
+        """Claim paths, optionally linking an assigned item and its exact branch."""
+        args: dict[str, Any] = {"lane": lane, "globs": globs, "reason": reason}
+        if item is not None:
+            args["item"] = item
+        if branch is not None:
+            args["branch"] = branch
+        return await execute_command(ctx, "claim", request_id, args)
 
     @server.tool()
     async def release(  # pyright: ignore[reportUnusedFunction]
-        ctx: Context[Any, Request], lane: str, globs: list[str], request_id: str
+        ctx: Context[Any, Request],
+        lane: str,
+        globs: list[str],
+        request_id: str,
+        proposal: str | None = None,
     ) -> dict[str, Any]:
-        """Release the requested path claims for a lane."""
-        return await execute_command(ctx, "release", request_id, {"lane": lane, "globs": globs})
+        """Release paths only, or confirm a proposal to release all its paths and assignments."""
+        args: dict[str, Any] = {"lane": lane, "globs": globs}
+        if proposal is not None:
+            args["proposal"] = proposal
+        return await execute_command(ctx, "release", request_id, args)
 
     @server.tool()
     async def route(  # pyright: ignore[reportUnusedFunction]

@@ -319,6 +319,15 @@ async def _held_items(
 ) -> list[str]:
     """Each asked item a lane that is not finished holds, with that lane, as ``'item' (lane
     'id')``. ``#42`` and ``owner/repository#42`` name the same issue of this project."""
+    if policy := uow.claim_policy:
+        from plotroom.core.claim_release import held_assignments
+
+        active = await held_assignments(uow, policy)
+        return [
+            f"{item!r} (lane {lane!r})"
+            for item in dict.fromkeys(work_items)
+            for lane in active.get(issue_key(policy.repository, item), ())
+        ]
     holders: dict[str, list[str]] = {}
     for item, lanes in (await uow.work_item_holders()).items():
         holders.setdefault(issue_key(repository, item), []).extend(lanes)
@@ -329,11 +338,12 @@ async def _held_items(
     # Each holding lane's checklist is read once, however many asked items it holds.
     distinct = dict.fromkeys(lane for lanes in asked.values() for lane in lanes)
     finished = {lane: await lane_finished(uow, lane) for lane in distinct}
+    vetoes: set[tuple[str, str]] = await uow.saved_vetoes() if any(finished.values()) else set()
     return [
         f"{item!r} (lane {lane!r})"
         for item, lanes in asked.items()
         for lane in lanes
-        if not finished[lane]
+        if not finished[lane] or (lane, issue_key(repository, item)) in vetoes
     ]
 
 
@@ -355,8 +365,16 @@ async def _save(uow: UnitOfWork, lane: Lane) -> dict[str, Any]:
     return lane.render()
 
 
+async def save_lane_items(uow: UnitOfWork, lane: Lane, items: tuple[str, ...]) -> None:
+    await _save(uow, replace(lane, work_items=items))
+
+
 async def update_lane(uow: UnitOfWork, args: dict[str, Any]) -> dict[str, Any]:
     lane = await _current(uow, args["lane"])
+    if "unpushed" in args and ("item" not in args or (args["unpushed"] and not uow.claim_policy)):
+        raise LedgerError("invalid", "unpushed requires an item and claim_quiet_seconds")
+    if "item" in args and uow.role != f"worker:{lane.worker}":
+        raise LedgerError("forbidden", "only the owning worker may report item activity")
     return await _save(uow, replace(lane, waiting_on=args["waiting_on"] or None))
 
 
@@ -642,6 +660,7 @@ async def archive_lane(
 
 
 async def _archive(uow: UnitOfWork, lane: Lane, workers: frozenset[str]) -> dict[str, Any]:
+    await uow.protect_local_work(lane.id, None)
     result = await _save(uow, replace(lane, state="archived", waiting_on=None))
     await uow.retire_stale_outbox()
     await uow.delete_claims(lane.id)
