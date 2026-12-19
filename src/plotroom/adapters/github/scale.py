@@ -11,7 +11,15 @@ import httpx
 
 from plotroom.adapters.github import GitHubRateLimited, GitHubUnavailable
 from plotroom.adapters.github.budget import ScaleDeferred
-from plotroom.adapters.github.read import GitHubReadClient, Row, number, obj, rows, string
+from plotroom.adapters.github.read import (
+    GitHubReadClient,
+    GitHubShapeError,
+    Row,
+    number,
+    obj,
+    rows,
+    string,
+)
 from plotroom.core.events import format_time
 from plotroom.core.github import PULL_DETAIL_ATTEMPT_PREFIX, PullRequest, valid_git_sha
 from plotroom.core.github_projection import (
@@ -202,13 +210,15 @@ class ScalePoll:
     ) -> dict[int, Summary]:
         result: dict[int, Summary] = {}
         self.interrupted = None
+        capabilities = self.api.capabilities
+        review = self.ledger.merge_gate_policy.kodus_review
         for batch in batched(pulls, BATCH, strict=False):
             try:
                 data = await self.api.pull_summaries(
                     client,
                     token,
                     tuple(p.number for p in batch),
-                    kodus=self.ledger.merge_gate_policy.kodus_review is not None,
+                    kodus=review is not None,
                 )
             except (GitHubRateLimited, ScaleDeferred) as exc:
                 self.resume = batch[0].number
@@ -224,13 +234,31 @@ class ScalePoll:
             ):
                 continue
             for pull in batch:
+                alias = f"p{pull.number}"
                 try:
-                    result[pull.number] = _summary(pull, obj(data[f"p{pull.number}"]))
+                    summary = _summary(pull, obj(data[alias]))
+                    result[pull.number] = summary
+                    # Recovery also needs the association fields checked later by _review_bound.
+                    # Keep this diagnostic independent of the gate and its evidence.
+                    if capabilities and review:
+                        for run in summary.checks.values():
+                            if run["app"]["databaseId"] == review.app_id:
+                                string(run["app"]["slug"])
+                                _review_matches(run)
+                                if not {"summary", "startedAt", "completedAt"} <= run.keys():
+                                    raise GitHubShapeError("missing review fields")
                 except _RevisionChanged:
                     # Repeating a stale conditional list must not strand a moved head.
                     self.ledger.scale_reconcile_due = True
-                except KeyError, ValueError, TypeError, OverflowError:
+                except KeyError, GitHubShapeError:
+                    # Includes aliases excluded by the reader for explicit field errors.
+                    if capabilities:
+                        capabilities.failed_summaries.add(pull.number)
+                except ValueError, TypeError, OverflowError:
                     continue
+                else:
+                    if capabilities:
+                        capabilities.failed_summaries.discard(pull.number)
         return result
 
     async def _resources(
@@ -279,6 +307,8 @@ class ScalePoll:
             return tuple(sorted(pulls, key=lambda p: attempts[p.number]))
 
         pulls = await self.ledger.run("system", ordered)
+        if self.api.capabilities:
+            self.api.capabilities.failed_summaries.intersection_update(p.number for p in pulls)
         previous = {**self._deferred, **self.valid}
         self._deferred, self.valid = {}, {}
         self.total = len(pulls)
@@ -443,6 +473,19 @@ class ScalePoll:
             raise self.interrupted
 
 
+def _review_matches(run: Row) -> list[list[int | str]]:
+    return [
+        [
+            number(p["number"]),
+            number(p["databaseId"]),
+            number(obj(p["repository"])["databaseId"]),
+            number(obj(p["headRepository"])["databaseId"]),
+            string(p["headRefOid"]),
+        ]
+        for p in _nodes(run["matches"], 10)
+    ]
+
+
 def _review_bound(resources: dict[str, GitHubResource], summary: Summary) -> bool:
     """Only reuse an associated completed review. Cadence and review forms need live reads."""
     evidence = resources[KODUS_REVIEW].attributes
@@ -464,17 +507,7 @@ def _review_bound(resources: dict[str, GitHubResource], summary: Summary) -> boo
                 == details["started_at"]
                 and datetime.fromisoformat(string(run["completedAt"])).timestamp()
                 == details["completed_at"]
-                and association
-                in [
-                    [
-                        number(p["number"]),
-                        number(p["databaseId"]),
-                        number(obj(p["repository"])["databaseId"]),
-                        number(obj(p["headRepository"])["databaseId"]),
-                        string(p["headRefOid"]),
-                    ]
-                    for p in _nodes(run["matches"], 10)
-                ]
+                and association in _review_matches(run)
             )
         except ValueError, TypeError, OverflowError, OSError, KeyError:
             return False

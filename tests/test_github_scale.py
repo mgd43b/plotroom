@@ -673,25 +673,99 @@ async def test_shared_head_siblings_survive_one_changed_review(tmp_path: Path) -
         assert not host.individual
 
 
-async def test_alias_error_affects_one_pr(tmp_path: Path) -> None:
-    class Scope(Host):
-        def handle(self, request: httpx.Request) -> httpx.Response:
-            response = super().handle(request)
-            if (
-                request.method == "POST"
-                and "p1: pullRequest" in json.loads(request.content)["query"]
-            ):
-                doc = response.json()
-                doc["errors"] = [
-                    {"message": "unavailable", "path": ["repository", "p1", "reviews"]}
-                ]
-                response = httpx.Response(200, json=doc)
-            return response
+class PartialHost(Host):
+    def __init__(self, count: int, failed: set[int]) -> None:
+        super().__init__(count)
+        self.failed = failed
+        self.silent = False
 
-    async with rig(tmp_path, Scope(2)) as poll:
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        response = super().handle(request)
+        if request.method == "POST" and "ScalePulls" in json.loads(request.content)["query"]:
+            doc = response.json()
+            repo = doc["data"]["repository"]
+            for n in self.failed:
+                if (alias := f"p{n}") in repo:
+                    if self.silent:
+                        del repo[alias]["reviews"]
+                    else:
+                        doc.setdefault("errors", []).append(
+                            {"message": "synthetic", "path": ["repository", alias, "reviews"]}
+                        )
+            return httpx.Response(200, json=doc)
+        return response
+
+
+FIELD_FAILURE = {"GraphQL scale pulls": "GraphQL field unavailable"}
+
+
+async def test_alias_error_affects_one_pr(tmp_path: Path) -> None:
+    host = PartialHost(150, {1})
+    async with rig(tmp_path, host) as poll:
         await poll.cycle()
         assert await poll.event(1) == "REFUSE"
+        assert await poll.event(150) == "MERGE"
+        caps = poll.details.api.capabilities
+        assert caps
+        assert caps.report()["failures"] == FIELD_FAILURE
+        for n in range(513):
+            caps.failure("logs", "endpoint unavailable", str(n))
+        assert caps.report()["failures"]["GraphQL scale pulls"] == "GraphQL field unavailable"
+        for n in range(513):
+            caps.observe("logs", httpx.Response(302), scope=str(n))
+        host.silent = True
+        await poll.cycle()
+        assert caps.report()["failures"] == FIELD_FAILURE
+        assert await poll.event(1) == "REFUSE"
         assert await poll.event(2) == "MERGE"
+
+
+@pytest.mark.parametrize("first", [1, 2])
+async def test_alias_recovery_after_regrouping(tmp_path: Path, first: int) -> None:
+    host = PartialHost(11, {1, 2})
+    async with rig(tmp_path, host) as poll:
+        await poll.cycle()
+        caps = poll.details.api.capabilities
+        assert caps
+        assert caps.report()["failures"] == FIELD_FAILURE
+        host.failed.remove(first)
+        scale = poll.details.scale
+        assert scale
+        # Retry only the recovered PR, without its original neighbors.
+        await scale.prepare(poll.client, "fixture", None, frozenset({str(first)}))
+        assert caps.report()["failures"] == FIELD_FAILURE
+        host.silent = True
+        await poll.cycle()
+        assert await poll.event(first) == "MERGE"
+        assert await poll.event(3 - first) == "REFUSE"
+        assert caps.report()["failures"] == FIELD_FAILURE
+        host.failed.clear()
+        await poll.cycle()
+        assert caps.report()["failures"] == {}
+        assert await poll.event(3 - first) == "MERGE"
+
+
+@pytest.mark.parametrize("reply", [{"errors": [{"message": "synthetic"}]}, {"data": None}])
+async def test_unscoped_summary_failure_needs_whole_batch_to_recover(
+    tmp_path: Path, reply: Row
+) -> None:
+    async with rig(tmp_path, Host(2)) as poll:
+        await poll.cycle()
+        scale = poll.details.scale
+        caps = poll.details.api.capabilities
+        assert scale
+        assert caps
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=reply)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await scale.prepare(client, "fixture", None, None)
+        assert caps.report()["failures"] == FIELD_FAILURE
+        await scale.prepare(poll.client, "fixture", None, frozenset({"2"}))
+        assert caps.report()["failures"] == FIELD_FAILURE
+        await scale.prepare(poll.client, "fixture", None, frozenset({"1"}))
+        assert caps.report()["failures"] == {}
 
 
 async def test_concurrent_wake_waits_for_last_rest_header(tmp_path: Path) -> None:
@@ -792,6 +866,8 @@ async def test_report_red_main_when_budget_stops_detail_pass(tmp_path: Path) -> 
 
 async def test_kodus_reuses_corroborated_review(tmp_path: Path) -> None:
     class Reviews(Host):
+        omit_matches = False
+
         def summary(self, pull: Pull) -> Row:
             row = super().summary(pull)
             [review] = self.repo.review_runs[pull.head]
@@ -825,6 +901,8 @@ async def test_kodus_reuses_corroborated_review(tmp_path: Path) -> None:
                 }
             )
             suites["totalCount"] += 1
+            if self.omit_matches:
+                del suites["nodes"][-1]["matchingPullRequests"]
             return row
 
     host = Reviews(1)
@@ -836,9 +914,17 @@ async def test_kodus_reuses_corroborated_review(tmp_path: Path) -> None:
         await poll.cycle()
         assert not host.individual
         assert await poll.event(1) == "MERGE"
+        host.omit_matches = True
+        await poll.cycle()
+        caps = poll.details.api.capabilities
+        assert caps
+        assert caps.report()["failures"] == FIELD_FAILURE
+        assert await poll.event(1) == "REFUSE"
+        host.omit_matches = False
         review["output"]["summary"] = "Review restarted"
         await poll.cycle()
         assert host.individual == {1}
+        assert caps.report()["failures"] == {}
         assert await poll.event(1) == "REFUSE"
 
 

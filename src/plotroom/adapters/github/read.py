@@ -22,7 +22,7 @@ from plotroom.adapters.github import (
     is_rate_limited,
 )
 from plotroom.adapters.github.budget import RateBudget
-from plotroom.adapters.github.enterprise import GitHubEnterprise, rest_operation
+from plotroom.adapters.github.enterprise import SCALE_PULLS, GitHubEnterprise, rest_operation
 from plotroom.core.events import format_time
 from plotroom.core.github import MergeRecord, PullRequest, valid_git_sha
 
@@ -339,15 +339,14 @@ class GitHubReadClient:
             if any(_authorization_failure(error) for error in errors):
                 self.capabilities.failure(operation, "authentication", scope)
                 raise GitHubRefused(403, "/api/graphql")
-            if operation == "GraphQL scale pulls":
-                self.capabilities.failure(operation, "GraphQL field unavailable", scope)
-                return  # the batch reader checks the path and drops affected aliases
+            if operation == SCALE_PULLS:
+                return  # pull_summaries scopes field errors to the affected aliases
             self.capabilities.failure(operation, "GraphQL field unavailable", scope)
             raise GitHubReplyError(f"{operation} field unavailable")
+        if operation == SCALE_PULLS:
+            return  # pull_summaries validates the batch before individual summaries
         try:
             repository = obj(obj(document["data"])["repository"])
-            if operation == "GraphQL scale pulls":
-                return  # each aliased result is validated independently by the batch reader
             pull = obj(repository["pullRequest"])
             if operation == "GraphQL merge record":
                 if not {"mergeCommit", "mergedBy", "autoMergeTimeline"} <= pull.keys():
@@ -674,7 +673,7 @@ class GitHubReadClient:
             client,
             token,
             self.graphql_url,
-            operation="GraphQL scale pulls",
+            operation=SCALE_PULLS,
             query={
                 "query": SCALE_QUERY.replace("PULLS", aliases).replace(
                     "# KODUS", KODUS_MATCHES if kodus else ""
@@ -694,14 +693,22 @@ class GitHubReadClient:
             )
         ):
             raise GitHubRateLimited(response.headers)
-        for error in errors:
-            match error.get("path"):
-                case ["repository", str(alias), *_] if alias in {f"p{n}" for n in numbers}:
-                    failed.add(alias)
-                case _:
-                    raise GitHubReplyError("GitHub pull summaries unavailable")
-        repository = obj(obj(document["data"])["repository"])
-        if string(repository["nameWithOwner"]).lower() != self.repository.lower():
+        aliases = {f"p{n}" for n in numbers}
+        try:
+            for error in errors:
+                match error.get("path"):
+                    case ["repository", str(alias), *_] if alias in aliases:
+                        failed.add(alias)
+                    case _:
+                        raise GitHubShapeError("unscoped field error")
+            repository = obj(obj(document["data"])["repository"])
+            actual = string(repository["nameWithOwner"])
+        except KeyError, GitHubShapeError:
+            # Without a usable repository or path the entire batch is affected.
+            if self.capabilities:
+                self.capabilities.failed_summaries.update(numbers)
+            raise GitHubReplyError("GitHub pull summaries unavailable") from None
+        if actual.lower() != self.repository.lower():
             raise GitHubReplyError("GitHub returned a different repository")
         return {key: value for key, value in repository.items() if key not in failed}
 

@@ -90,7 +90,10 @@ come from normal reads and reset at restart. The server must support REST versio
 `2026-03-10` and the GraphQL fields used by each read. If a merge commit is absent from
 GraphQL, Plotroom requests that PR with REST version `2022-11-28`. Unavailable endpoints,
 unsupported API versions, access failures and rate limits can prevent a complete read.
-The merge gate refuses incomplete required evidence.
+The merge gate refuses incomplete required evidence. A missing scale field stays in the
+operation report until that PR returns a complete summary, even if the batches change.
+HTTP 400 and 410 alone do not establish a version mismatch. Check the selected REST
+version before changing configuration.
 
 The event log binds a project to its origin. Older GitHub history without a binding belongs
 to github.com. Use a separate, fresh project for loopback fixtures too.

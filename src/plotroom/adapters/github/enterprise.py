@@ -2,6 +2,7 @@
 
 import re
 from collections import OrderedDict
+from datetime import date
 from ipaddress import IPv6Address
 from typing import Any
 
@@ -9,8 +10,16 @@ import httpx
 
 from plotroom.adapters.github import GitHubUnavailable
 
+SCALE_PULLS = "GraphQL scale pulls"
 _MAX_FAILURES = 512
 _LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _version_date(value: str) -> bool:
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def enterprise_origin(value: object) -> str:
@@ -50,16 +59,22 @@ class GitHubEnterprise:
         # Recovery is resource-specific. The snapshot exposes only fixed operation names.
         self._failures: OrderedDict[tuple[str, str], str] = OrderedDict()
 
+        # Bounded by open PRs, independent of churn in the resource cache.
+        self.failed_summaries: set[int] = set()
+
     def check_base(self, api_url: str) -> None:
         if api_url != self.rest:
             raise ValueError("GitHub API does not match the trusted GHES origin")
 
     def report(self) -> dict[str, Any]:
+        failures = {name: reason for (name, _), reason in self._failures.items()}
+        if self.failed_summaries:
+            failures.setdefault(SCALE_PULLS, "GraphQL field unavailable")
         return {
             "host": self.origin.removeprefix("https://"),
             "enterprise_version": self._version,
             "rest_version": self._rest_version,
-            "failures": {name: reason for (name, _), reason in self._failures.items()},
+            "failures": failures,
         }
 
     def failure(self, operation: str, reason: str, scope: str = "") -> None:
@@ -78,7 +93,8 @@ class GitHubEnterprise:
         selected = response.headers.get("X-GitHub-Api-Version-Selected", "")
         if re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", version):
             self._version = version
-        if not graphql and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", selected):
+        valid_version = _version_date(selected)
+        if not graphql and valid_version:
             self._rest_version = selected
         status = response.status_code
         if status == 429 or (
@@ -92,7 +108,14 @@ class GitHubEnterprise:
         elif status in (401, 403):
             self.failure(operation, "authentication", scope)
         elif not graphql and status in (400, 410):
-            self.failure(operation, "unsupported API version", scope)
+            # Neither status alone proves a version mismatch.
+            requested = (
+                response.request.headers.get("X-GitHub-Api-Version") if valid_version else None
+            )
+            mismatch = requested and selected != requested
+            self.failure(
+                operation, "unsupported API version" if mismatch else f"HTTP {status}", scope
+            )
         elif status in (404, 405, 410, 501):
             self.failure(operation, "endpoint unavailable", scope)
         elif (
@@ -109,6 +132,9 @@ class GitHubEnterprise:
             ):
                 return
             if selected and selected != response.request.headers["X-GitHub-Api-Version"]:
+                if not valid_version:
+                    self.failure(operation, "invalid API version header", scope)
+                    raise GitHubUnavailable("GitHub returned an invalid API version header")
                 self.failure(operation, "unsupported API version", scope)
                 raise GitHubUnavailable("GitHub selected an unsupported API version")
             # Only the page number is ever used. Refuse foreign links even when a
