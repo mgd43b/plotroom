@@ -7,6 +7,8 @@ from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from plotroom.core.actions import Action, QueuedAction
+from plotroom.core.claim_activity import BranchActivity, ItemActivity
+from plotroom.core.claim_release import ClaimEvidence
 from plotroom.core.claims import Claim
 from plotroom.core.events import Event
 from plotroom.core.github import FetchCursor, FetchRetry, GitHubSummary, PullRequest
@@ -14,6 +16,7 @@ from plotroom.core.github_projection import GitHubResource
 from plotroom.core.lanes import Lane
 from plotroom.core.next_items import Item
 from plotroom.core.pulls import PullListing
+from plotroom.core.quiet_window import ClaimLink
 from plotroom.ports.conflicts import Candidate, Comparison, Landing, Result
 from plotroom.ports.work_items import WorkItem
 
@@ -61,6 +64,14 @@ class ConflictStore(Protocol):
     async def read_merge_gate(
         self, repository: str | None, number: int, *, conflict_offset: int | None = None
     ) -> GateSnapshot: ...
+
+
+@runtime_checkable
+class ClaimWriter(Protocol):
+    async def claim_evidence(self, repository: str | None = None) -> ClaimEvidence: ...
+    async def link_claims(self, lane: str, globs: list[str], link: ClaimLink) -> None: ...
+    async def save_item_activity(self, item: ItemActivity) -> None: ...
+    async def save_branch_activity(self, activity: BranchActivity) -> None: ...
 
 
 class Transaction(Protocol):

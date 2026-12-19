@@ -16,7 +16,8 @@ _SAVE = text(
     "branch_pattern, imported_channel, imported_trigger_id) "
     "VALUES (:id, :worker, :work_items, :branch, :state, :waiting_on, :pr, "
     ":head_sha, :branch_pattern, :imported_channel, :imported_trigger_id) "
-    "ON CONFLICT(id) DO UPDATE SET state=excluded.state, waiting_on=excluded.waiting_on, "
+    "ON CONFLICT(id) DO UPDATE SET work_items=excluded.work_items, "
+    "state=excluded.state, waiting_on=excluded.waiting_on, "
     "pr=excluded.pr, head_sha=excluded.head_sha, branch=excluded.branch, "
     "branch_pattern=excluded.branch_pattern"
 )

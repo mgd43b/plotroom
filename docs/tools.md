@@ -6,7 +6,7 @@ The main tools, grouped by the job they do. Back to the [README](../README.md).
 with `lane_start`. A worker may hold several lanes when no branch could match two of them, and
 `lane_archive` ends one. For obsolete work on a merged lane, the orchestrator can use
 [`lane_archive_preview` and `lane_archive_settle`](#settle-obsolete-steps).
-A lane holds its work items until it is archived, or until it is finished:
+By default, a lane holds its work items until it is archived, or until it is finished:
 its PR has merged and its checklist (even an empty one) has no open steps. A finished lane's items
 can go to a new lane, while the finished lane stays on the board, with its archive proposal, until
 it is archived; until then the `idle_worker` item still counts them as assigned. A lane whose PR
@@ -15,7 +15,8 @@ lane still holds is refused, and the refusal names each such item and the lane h
 `owner/repository#42` name the same issue of the project. When its worker is shared or holds several lanes, a session acts only on
 the lane its git branch binds it to
 ([one worker token for many lane sessions](running.md#share-one-worker-token-between-lane-sessions)).
-Workers `claim` the paths they plan to change, with a reason. Overlapping
+Workers `claim` the paths they plan to change, with a reason. Projects can opt in to
+[quiet claim review](#review-quiet-claims). Overlapping
 claims, and PRs that touch another lane's claims, become items for the orchestrator before the
 work collides. A PR item whose file list was read before the PR last changed (a retarget can
 change the diff and keep the head) stays open with an `unconfirmed` note until the list for the
@@ -25,7 +26,7 @@ waiting on the orchestrator, PRs ready to merge, stale questions and missing act
 a kind it does not know is refused with the list of item kinds. The item kinds are `archive_lane`,
 `ask_buried`, `ask_optionless`, `ask_orphaned`, `ask_stale`, `branch_update_conflict`,
 `branch_update_reconciliation`, `budget`, `checklist_dropped`, `checklist_reminder`, `claim_overlap`,
-`clerk_import_bind_trigger`, `clerk_import_review_pull`, `clerk_import_skipped_pull`,
+`claim_release_proposal`, `clerk_import_bind_trigger`, `clerk_import_review_pull`, `clerk_import_skipped_pull`,
 `duplicate_lane_pr`, `failed_action`, `flake_candidate`, `idle_worker`, `inbound_message`,
 `lane_merge_unrouted`, `lane_merged`, `lane_waiting`, `main_red`, `main_unverified`,
 `merge_ready`, `merge_refusal`, `outside_gate_merge`, `pr_claim_overlap`, `remerge_now`, `route_missing`,
@@ -282,6 +283,40 @@ Every token is bound to one project and one role: `orchestrator`, `observer`, `c
 the caller's role, and anything not allowed is refused with `forbidden`. The observer can call
 `snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
 `merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.
+
+## Review quiet claims
+
+Set `claim_quiet_seconds = 86400` under `[projects.demo.github]` for a one-day window.
+Omit the setting to keep the existing assignment rules and skip branch checks and proposals.
+
+1. Map a path with `claim(lane="api", globs=["src/**"], reason="API work", item="#42", request_id="a")`.
+   The branch defaults to the lane branch. Supply `branch` to select another exact branch
+   owned by the lane. Repeat with a new request ID to add an item to a shared path.
+2. The owning worker can send `lane_update(lane="api", waiting_on=null, item="#42",
+   unpushed=true, request_id="b")`. Only that worker can clear the veto with an explicit
+   `unpushed=false` and a new request ID. A heartbeat without the flag preserves it.
+   Removing the window stops proposals and leaves existing vetoes in force.
+   Worker heartbeats and `ingest(kind="claude.session_message", …)` accept a structured
+   `item` even without a window. Message text never establishes activity.
+3. Check `next(kind="claim_release_proposal")`. A signed push can wake a check. Interval
+   polls also read mapped branch tips and open PRs under the project's GitHub budget.
+   A changed tip, an open PR or a worker report protects work. A gap longer than two poll
+   intervals or one tick, whichever is longer, requires a new baseline. Missing or
+   ambiguous evidence keeps the claim held.
+4. Review the whole group of linked paths and items. Only the owning worker or orchestrator
+   can confirm with `release(lane="api", globs=["src/**"], proposal="item_123", request_id="c")`,
+   using the proposal ID and all its globs. Plotroom rechecks GitHub and local evidence and records
+   the actor, time, window and observations in the release receipt. Claims never expire.
+   Without `proposal`, release removes paths only. Unfinished assignments still block pickup.
+
+With the window enabled, idle suggestions and `lane_start` check the same assignment and
+path holds, including issue aliases. Confirmation frees the listed assignments and paths
+together. It leaves the lane, checklist and tickets in place.
+
+**Migration.** Ledger revision `0034` follows `0033`. The normal upgrade backs up the existing
+ledger and adds claim links, item reports and branch observations. Existing paths remain
+unmapped. Reissue `claim` with an item and a fresh request ID for each path before reviewing
+that lane for quiet release.
 
 ## Settle obsolete steps
 

@@ -38,6 +38,7 @@ from plotroom.core.checklists import (
     CHECKLIST_EMPTY,
     CHECKLIST_EMPTY_FIELDS,
 )
+from plotroom.core.claim_release import RELEASE_PROPOSAL
 from plotroom.core.claims import CLAIM_OVERLAP, PR_CLAIM_OVERLAP, TICKET_TREE_MOVE, claim, release
 from plotroom.core.clerk_import import (
     CLERK_IMPORT_ENTRY,
@@ -281,7 +282,11 @@ def build_catalog(
     events.register(
         EventKind(
             SESSION_MESSAGE,
-            (SESSION_FIELD, FieldSpec("worker", "str", required=False)),
+            (
+                SESSION_FIELD,
+                FieldSpec("worker", "str", required=False),
+                FieldSpec("item", "str", required=False),
+            ),
             CLAUDE_APPENDERS,
         )
     )
@@ -352,6 +357,7 @@ def build_catalog(
     catalog.register_item(
         ItemKind(REMERGE, 10, False, ("Re-merge now from the updated default branch",))
     )
+    catalog.register_item(RELEASE_PROPOSAL)
     catalog.register_item(ItemKind(CLAIM_OVERLAP, 10, True, ("Coordinate the lane claims",)))
     catalog.register_item(ItemKind(PR_CLAIM_OVERLAP, 10, True, ("Coordinate the PR and claim",)))
     catalog.register_item(
@@ -361,7 +367,13 @@ def build_catalog(
     catalog.commands.register(
         Command(
             "claim",
-            (lane, globs, FieldSpec("reason", "str")),
+            (
+                lane,
+                globs,
+                FieldSpec("reason", "str"),
+                FieldSpec("item", "str", required=False),
+                FieldSpec("branch", "str", required=False),
+            ),
             claim,
             record_if=lambda result: bool(result["changed"]),
         ),
@@ -369,7 +381,10 @@ def build_catalog(
     )
     catalog.commands.register(
         Command(
-            "release", (lane, globs), release, record_if=lambda result: bool(result["changed"])
+            "release",
+            (lane, globs, FieldSpec("proposal", "str", required=False)),
+            release,
+            record_if=lambda result: bool(result["changed"]),
         ),
         rules=owner,
     )
@@ -388,7 +403,17 @@ def build_catalog(
         rules=orchestrator,
     )
     catalog.commands.register(
-        Command("lane_update", (lane, FieldSpec("waiting_on", "str")), update_lane), rules=owner
+        Command(
+            "lane_update",
+            (
+                lane,
+                FieldSpec("waiting_on", "str"),
+                FieldSpec("item", "str", required=False),
+                FieldSpec("unpushed", "bool", required=False),
+            ),
+            update_lane,
+        ),
+        rules=owner,
     )
     catalog.commands.register(
         Command(

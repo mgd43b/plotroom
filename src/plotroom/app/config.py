@@ -123,6 +123,7 @@ class GitHubConfig:
     webhook_secret_ref: str | None = None
     ghes_origin: str | None = None
     conflict_mirror: Path | None = None
+    claim_quiet_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if self.ghes_origin is not None:
@@ -757,6 +758,13 @@ def _github_projects(
             if webhook_name in webhook_names:
                 raise ConfigError(f"{label} webhook secret environment variable must be unique")
             webhook_names.add(webhook_name)
+        quiet = None
+        if "claim_quiet_seconds" in settings:
+            quiet = _integer(
+                f"{label}.claim_quiet_seconds", settings["claim_quiet_seconds"], minimum=1
+            )
+            if quiet > 86400 * 999999999:
+                raise ConfigError(f"{label}.claim_quiet_seconds is too large")
         configured[project_id] = GitHubConfig(
             repository,
             token_file,
@@ -773,6 +781,7 @@ def _github_projects(
             base / expand_path(f"{label}.conflict_mirror", settings["conflict_mirror"])
             if "conflict_mirror" in settings
             else None,
+            quiet,
         )
     return configured
 
