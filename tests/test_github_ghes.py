@@ -267,8 +267,8 @@ async def test_restart_is_bound_before_credentials(
 @pytest.mark.parametrize(
     ("code", "failure"),
     [
-        (400, "unsupported API version"),
-        (410, "unsupported API version"),
+        (400, "HTTP 400"),
+        (410, "HTTP 410"),
         (404, "endpoint unavailable"),
         (401, "authentication"),
         (403, "authentication"),
@@ -298,6 +298,39 @@ async def test_capabilities_are_safe_and_operation_specific(code: int, failure: 
     assert result["rest_version"] == "unknown"
     assert result["failures"]["actions/runs"] == failure
     assert "synthetic" not in repr(result)
+
+
+@pytest.mark.parametrize(
+    ("status", "selected", "reason"),
+    [
+        (400, "2026-03-10", "HTTP 400"),
+        (410, "2026-02-30", "HTTP 410"),
+        (410, "2022-11-28", "unsupported API version"),
+        (200, "synthetic", "invalid API version header"),
+    ],
+)
+async def test_rest_version_diagnosis_needs_evidence(
+    status: int, selected: str, reason: str
+) -> None:
+    enterprise = GitHubEnterprise(ORIGIN)
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, headers={"X-GitHub-Api-Version-Selected": selected}, json=[])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(GitHubUnavailable):
+            await GitHubReadClient(REST, REPO, enterprise=enterprise).get(
+                client, "fixture", "/issues"
+            )
+    assert enterprise.report()["failures"] == {"issues": reason}
+
+
+def test_version_diagnosis_requires_the_request() -> None:
+    host = GitHubEnterprise(ORIGIN)
+    host.observe(
+        "issues", httpx.Response(410, headers={"X-GitHub-Api-Version-Selected": "2022-11-28"})
+    )
+    assert host.report()["failures"] == {"issues": "HTTP 410"}
 
 
 async def test_mismatched_rest_version_cannot_supply_evidence() -> None:

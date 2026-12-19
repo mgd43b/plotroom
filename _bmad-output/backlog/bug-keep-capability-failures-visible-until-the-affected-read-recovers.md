@@ -10,7 +10,7 @@ hitl: false
 risk: medium
 tracker_id: "538"
 remote: "https://github.com/mgd43b/plotroom/issues/538"
-tracker_status: backlog
+tracker_status: review
 ---
 
 # Keep capability failures visible until the affected read recovers
