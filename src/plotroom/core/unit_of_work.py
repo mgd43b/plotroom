@@ -48,6 +48,7 @@ from plotroom.core.lanes import Lane
 from plotroom.core.merge_overlap import PULL_COMPARISON
 from plotroom.core.next_items import Item, ItemKind
 from plotroom.core.pull_overlaps import reconcile_pull_overlaps
+from plotroom.core.remote_jobs import JobTarget, RemoteJobs
 from plotroom.core.roles import role_family
 from plotroom.core.search_sources import (
     ask_record,
@@ -74,6 +75,7 @@ from plotroom.ports.store import (
     EvidenceWriter,
     PickupStore,
     PickupWriter,
+    RemoteJobWriter,
     TrainWriter,
     Transaction,
 )
@@ -139,11 +141,17 @@ class UnitOfWork:
         search: Search | None = None,
         conflict_repository: str | None = None,
         train_repository: str | None = None,
+        job_settings: tuple[str, frozenset[JobTarget]] | None = None,
         pickup: PickupSettings | None = None,
         claim_policy: ClaimPolicy | None = None,
         activity_repository: str | None = None,
     ) -> None:
         self._tx = tx
+        self.jobs: RemoteJobs | None = None
+        if job_settings:
+            if not isinstance(tx, RemoteJobWriter):
+                raise TypeError("configured store cannot track remote jobs")
+            self.jobs = RemoteJobs(self, tx.remote_jobs, *job_settings)
         self.pickup = pickup
         self.evidence_definition: Requirements | None = None
         self.changed_routes: set[str] = set()
@@ -625,6 +633,12 @@ class UnitOfWork:
     async def save_lane(self, lane: Lane) -> None:
         from plotroom.core.evidence import REQUEST
 
+        if (
+            lane.state == "archived"
+            and self.jobs
+            and await self.jobs.store.outstanding(self.jobs.project, lane.id)
+        ):
+            raise LedgerError("conflict", "reconcile outstanding remote jobs before archiving")
         check_conflicts = self.conflict_repository and not self._conflicts_changed
         if check_conflicts or REQUEST.name in self._items:
             old = await self._tx.find_lane(lane.id)

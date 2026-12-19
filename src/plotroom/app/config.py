@@ -39,6 +39,7 @@ from plotroom.core.merge_gate import (
     GatePolicy,
 )
 from plotroom.core.pickup import PickupPolicy
+from plotroom.core.remote_jobs import JobTarget
 from plotroom.core.roles import role_family
 from plotroom.core.routing import validate_route_label
 from plotroom.core.run_reports import validate_identity
@@ -175,6 +176,7 @@ class Config:
     action_attempts: int = 3
     wait_cap: int = 240
     evidence: Mapping[str, EvidencePolicy] = field(default_factory=lambda: {})
+    remote_jobs: Mapping[str, frozenset[JobTarget]] = field(default_factory=lambda: {})
     pickup: Mapping[str, PickupPolicy] = field(default_factory=lambda: {})
     watchers: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: {})
     switchboards: Mapping[str, SwitchboardConfig] = field(default_factory=lambda: {})
@@ -291,6 +293,7 @@ def load_config(
         shared_workers=shared_workers,
         ticket_trees=_ticket_trees(projects, raw.get("projects"), base),
         evidence=_evidence(projects, raw.get("projects"), workers, github),
+        remote_jobs=_remote_jobs(projects, raw.get("projects")),
         pickup=_pickup(projects, raw.get("projects")),
         watchers=_watchers(projects, raw.get("projects"), drain_sessions),
         switchboards=switchboards,
@@ -1068,6 +1071,39 @@ def _evidence(
             )
         except ValueError as exc:
             raise ConfigError(f"{label}: {exc}") from exc
+    return policies
+
+
+def _remote_jobs(projects: tuple[str, ...], table: Any) -> dict[str, frozenset[JobTarget]]:
+    entries = cast("dict[str, dict[str, Any]]", table if isinstance(table, dict) else {})
+    policies: dict[str, frozenset[JobTarget]] = {}
+    for project in projects:
+        raw = entries.get(project, {}).get("remote_jobs")
+        if raw is None:
+            continue
+        label = f"projects.{project}.remote_jobs"
+        if not isinstance(raw, list) or not raw:
+            raise ConfigError(f"{label} must be a nonempty array of tables")
+        targets: dict[tuple[str, str], JobTarget] = {}
+        for item in cast("list[Any]", raw):
+            if not isinstance(item, dict) or set(cast("dict[str, Any]", item)) != {
+                "host",
+                "name",
+                "root",
+            }:
+                raise ConfigError(f"{label} expects only host, name and root")
+            fields = cast("dict[str, Any]", item)
+            if any(not isinstance(value, str) for value in fields.values()):
+                raise ConfigError(f"{label} expects strings")
+            try:
+                target = JobTarget(fields["host"], fields["name"], fields["root"])
+            except ValueError as exc:
+                raise ConfigError(f"{label}: {exc}") from exc
+            pair = target.host, target.name
+            if pair in targets:
+                raise ConfigError(f"{label} repeats a host and job name")
+            targets[pair] = target
+        policies[project] = frozenset(targets.values())
     return policies
 
 

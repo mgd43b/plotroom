@@ -33,6 +33,7 @@ from plotroom.adapters.store_sqlite import (
 )
 from plotroom.adapters.store_sqlite.evidence_sql import SqliteEvidence
 from plotroom.adapters.store_sqlite.pickup_sql import SqlitePickups
+from plotroom.adapters.store_sqlite.remote_jobs_sql import SqliteRemoteJobs
 from plotroom.adapters.store_sqlite.trains_sql import SqliteTrains
 from plotroom.core.actions import Action
 from plotroom.core.ask_checks import Ask, IssueComment
@@ -185,6 +186,10 @@ class SqliteTransaction:
     @property
     def evidence(self) -> SqliteEvidence:
         return SqliteEvidence(self._live)
+
+    @property
+    def remote_jobs(self) -> SqliteRemoteJobs:
+        return SqliteRemoteJobs(self._live)
 
     @property
     def pickups(self) -> SqlitePickups:

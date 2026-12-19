@@ -10,7 +10,8 @@ hitl: false
 risk: high
 tracker_id: "519"
 remote: "https://github.com/mgd43b/plotroom/issues/519"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Recover remote job results after disconnect

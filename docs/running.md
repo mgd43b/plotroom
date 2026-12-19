@@ -559,6 +559,10 @@ schema changes. Backups are private files under `migration-backups` in the data
 directory, alongside the project databases. A restart at the current revision
 creates no new backup.
 
+Migration `0038` follows `0037` and adds empty job and cancellation tables. Existing
+run reports and budget stops stay independent. No job tracking or polling starts until
+you [configure a remote job](tools.md#recover-remote-jobs).
+
 If a backup fails or exceeds its 60-second deadline, or if a project file is
 corrupt or stamped with a newer schema,
 that project's readiness reports unavailable. Healthy projects remain usable.

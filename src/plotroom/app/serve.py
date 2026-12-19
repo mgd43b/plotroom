@@ -81,7 +81,13 @@ from plotroom.app.sqlite_floor import floor_problem
 from plotroom.app.tokens import TokenRegistry
 from plotroom.core.actions import SWITCHBOARD_SEND
 from plotroom.core.ask_checks import DEFAULT_ASK_STALE_DAYS
-from plotroom.core.catalog import build_catalog, register_bridge, register_evidence, register_pickup
+from plotroom.core.catalog import (
+    build_catalog,
+    register_bridge,
+    register_evidence,
+    register_pickup,
+    register_remote_jobs,
+)
 from plotroom.core.claim_release import ClaimPolicy
 from plotroom.core.events import LedgerError, NewEvent
 from plotroom.core.ledger import Ledger
@@ -437,6 +443,7 @@ class Daemon:
                 backup=self._backup_project if config.backup_dir is not None else None,
                 bridge_enabled=any(relay.via_bridge for relay in config.switchboards.values()),
                 evidence_enabled=bool(config.evidence),
+                remote_jobs_enabled=bool(config.remote_jobs),
                 pickup_enabled=bool(config.pickup),
                 trains_enabled=any(project.train_limits for project in config.github.values()),
                 unavailable=problem,
@@ -643,6 +650,8 @@ class Daemon:
         )
         if evidence := self._config.evidence.get(project_id):
             catalog = register_evidence(catalog, evidence)
+        if targets := self._config.remote_jobs.get(project_id):
+            catalog = register_remote_jobs(catalog, targets)
         if policy := self._config.pickup.get(project_id):
             catalog = register_pickup(catalog, policy, relay.board if relay else None)
         if relay is not None and bridged:

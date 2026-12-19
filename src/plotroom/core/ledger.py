@@ -76,9 +76,10 @@ from plotroom.core.merge_gate import (
 )
 from plotroom.core.next_items import Item
 from plotroom.core.operator_goals import report_goals, validate_goal_name
-from plotroom.core.pickup import enqueue_urgent, replay_lease
+from plotroom.core.pickup import enqueue_urgent, owns_worker_lane, replay_lease
 from plotroom.core.pickup_stops import WORKER_STOPPED, LaneMonitor, monitor_lanes
 from plotroom.core.pulls import PULL_READERS, PULL_STATES, PullListing
+from plotroom.core.remote_jobs import validate_job_key
 from plotroom.core.roles import OBSERVER, OwnershipView, board_read_role, role_family
 from plotroom.core.run_reports import validate_identity
 from plotroom.core.search import SemanticSearch
@@ -179,6 +180,9 @@ class Ledger:
         self._store = store
         self._search = search
         self._semantic_search = semantic_search
+        self._job_settings = (
+            (store.project_id, catalog.remote_jobs) if catalog.remote_jobs else None
+        )
         self._catalog = catalog
         self.evidence_source: WorkItemSource | None = None
         self._clock = clock
@@ -340,6 +344,56 @@ class Ledger:
                         await uow.clear_item(kind, subject)
 
             await self.run("system", clear)
+
+    async def remote_job_read(
+        self,
+        role: str,
+        lane: str,
+        *,
+        request: str | None = None,
+        after: str = "",
+        cancel_id: str | None = None,
+        checkout: SessionCheckout | None = None,
+    ) -> dict[str, Any]:
+        if not self._job_settings:
+            raise LedgerError("unavailable", "remote jobs are disabled")
+
+        async def read(tx: Transaction) -> dict[str, Any]:
+            uow = UnitOfWork(
+                tx, self._catalog.events, self._clock, role=role, job_settings=self._job_settings
+            )
+            jobs = uow.jobs
+            assert jobs is not None
+            if request is None:
+                if _check_role(role) != "worker":
+                    raise LedgerError("forbidden", "only the assigned worker may read this inbox")
+                scope = await self._session_scope(uow, role, checkout)
+                view = OwnershipView(
+                    role, uow.find_event, uow.find_item, uow.find_lane, uow.find_budget, scope
+                )
+                if not await owns_worker_lane(
+                    view, {"lane": lane}, shared_workers=self._catalog.shared_workers
+                ):
+                    raise LedgerError("forbidden", "worker does not own this lane")
+                return {"items": await jobs.inbox(lane, after)}
+            if role != "orchestrator":
+                raise LedgerError("forbidden", "only the orchestrator may inspect job results")
+            job = await jobs.inspect(lane, request)
+            result = job.render()
+            if cancel_id is not None:
+                cancel = await jobs.store.cancellation(self.project_id, cancel_id)
+                if not cancel or cancel.request != request:
+                    raise LedgerError("not_found", "unknown cancellation for this job")
+                result["cancel_state"] = (
+                    "refused"
+                    if cancel.state == "pending"
+                    and cancel.expires_at
+                    and cancel.expires_at <= uow.now()
+                    else cancel.state
+                )
+            return result
+
+        return await self._writer.submit(read)
 
     async def evidence_status(self, role: str, work_item: str) -> dict[str, Any]:
         policy = self._catalog.evidence
@@ -892,6 +946,7 @@ class Ledger:
                 items=self._catalog.items,
                 search=self._search,
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
+                job_settings=self._job_settings,
                 pickup=self._catalog.pickup,
                 claim_policy=self.claim_policy,
                 activity_repository=self.github_repository,
@@ -986,6 +1041,8 @@ class Ledger:
             raise LedgerError("invalid", f"{command}: request_id must be a non-empty string")
         if not isinstance(args, dict):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise LedgerError("invalid", f"{command}: args must be an object")
+        if command.startswith("remote_job_"):
+            validate_job_key(request_id)
         # One snapshot is validated, copied to the handler and recorded in the receipt, so a caller
         # mutating its dict while the handler runs changes none of the three.
         try:
@@ -1021,6 +1078,7 @@ class Ledger:
                 items=self._catalog.items,
                 search=self._search,
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
+                job_settings=self._job_settings,
                 pickup=self._catalog.pickup,
                 claim_policy=self.claim_policy,
                 activity_repository=self.github_repository,
@@ -1067,10 +1125,15 @@ class Ledger:
                     )
             if receipt is not None:
                 if (
-                    command.startswith("evidence_")
+                    command.startswith(("evidence_", "remote_job_"))
                     or command in ("pickup", "worker_status", "urgent_send")
                 ) and target != snapshot:
                     raise LedgerError("conflict", "request_id already used for different arguments")
+                if command == "remote_job_request" and uow.jobs:
+                    await uow.jobs.status(target["lane"], target["request"])
+                if command in ("remote_job_start", "remote_job_dispatch_cancel"):
+                    # A lost response requires worker reconciliation, never a second grant.
+                    return CommandResult({"dispatch": None}, True)
                 if command in ("bridge_lease", "outbox_lease"):
                     return CommandResult(await replay_lease(uow, receipt["result"]), True)
                 return CommandResult(receipt["result"], True)

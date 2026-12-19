@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from plotroom.core.outbox import OutboxLease, OutboxMessage, OutboxReadiness
     from plotroom.core.pickup import Pickup
     from plotroom.core.pickup_stops import LaneMonitor
+    from plotroom.core.remote_jobs import RemoteJobStore
     from plotroom.core.trains import TrainStore
     from plotroom.core.triggers import Trigger
     from plotroom.core.worker_ci import OwnedJobLog, PullCi
@@ -89,6 +90,12 @@ class ClaimWriter(Protocol):
 class EvidenceWriter(Protocol):
     @property
     def evidence(self) -> EvidenceStore: ...
+
+
+@runtime_checkable
+class RemoteJobWriter(Protocol):
+    @property
+    def remote_jobs(self) -> RemoteJobStore: ...
 
 
 class PickupStore(Protocol):
