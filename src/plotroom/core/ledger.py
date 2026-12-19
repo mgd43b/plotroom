@@ -52,7 +52,7 @@ from plotroom.core.github import (
     valid_git_sha,
 )
 from plotroom.core.github_projection import GitHubResource
-from plotroom.core.history import HISTORY_LIMIT, HistoryWindow
+from plotroom.core.history import HistoryWindow
 from plotroom.core.intake import record_claude
 from plotroom.core.lane_binding import SessionCheckout, SessionScope, session_scope
 from plotroom.core.lanes import (
@@ -1819,21 +1819,26 @@ class Ledger:
         )
 
     async def list_decisions(self, role: str, governs: str | None) -> list[dict[str, Any]]:
-        return (await self.decision_page(role, governs))["decisions"]
+        page = await self.decision_page(role, governs)
+        if "next_after" in page:
+            raise LedgerError("invalid", "use decision_page to read a multi-page history")
+        return page["decisions"]
 
     async def decision_page(
         self,
         role: str,
         governs: str | None,
         *,
-        limit: int = HISTORY_LIMIT,
+        limit: int | None = None,
         after: str | None = None,
     ) -> dict[str, Any]:
         if _check_role(board_read_role(role)) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may list decisions")
-        window = HistoryWindow.parse("decision", limit, after)
-        rows = [decision.render() for decision in await self._store.list_decisions(governs, window)]
-        return window.page("decision", rows)
+        window = HistoryWindow.parse(
+            "decision", limit, after, enabled=self._catalog.decision_log_enabled
+        )
+        batch = await self._store.list_decisions(governs, window)
+        return window.page("decision", [row.render() for row in batch.rows], batch.through)
 
     async def pending_ask_issues(self, repository: str) -> set[int]:
         if self._human_login is None or repository != self.github_repository:
@@ -1864,16 +1869,21 @@ class Ledger:
         return report_goals(goals, facts)
 
     async def list_asks(self, role: str, stale_only: bool) -> list[dict[str, Any]]:
-        return (await self.ask_page(role, stale_only))["asks"]
+        page = await self.ask_page(role, stale_only)
+        if "next_after" in page:
+            raise LedgerError("invalid", "use ask_page to read a multi-page history")
+        return page["asks"]
 
     async def ask_page(
-        self, role: str, stale_only: bool, *, limit: int = HISTORY_LIMIT, after: str | None = None
+        self, role: str, stale_only: bool, *, limit: int | None = None, after: str | None = None
     ) -> dict[str, Any]:
         if board_read_role(role) != "orchestrator":
             raise LedgerError("forbidden", "only the orchestrator may list asks")
-        window = HistoryWindow.parse("ask", limit, after)
-        rows = [ask.render() for ask in await self._store.list_asks(stale_only, window)]
-        return window.page("ask", rows)
+        window = HistoryWindow.parse(
+            "ask", limit, after, enabled=self._catalog.decision_log_enabled
+        )
+        batch = await self._store.list_asks(stale_only, window)
+        return window.page("ask", [row.render() for row in batch.rows], batch.through)
 
     async def pull_request(self, repository: str, number: int) -> PullRequest | None:
         return await self._store.pull_request(repository, number)

@@ -37,6 +37,7 @@ from plotroom.adapters.store_sqlite import (
 )
 from plotroom.adapters.store_sqlite.actions_sql import bridge_action, bridge_expiry, pending_actions
 from plotroom.adapters.store_sqlite.claims_sql import count_claims, read_claims
+from plotroom.adapters.store_sqlite.history_sql import bound_filter
 from plotroom.adapters.store_sqlite.items_sql import (
     acknowledged_items,
     first_change,
@@ -80,7 +81,7 @@ from plotroom.core.goal_projection import (
     project_goal_facts,
     verified_issue_projection,
 )
-from plotroom.core.history import FIRST_WINDOW, HistoryWindow
+from plotroom.core.history import FIRST_WINDOW, HistoryBatch, HistoryWindow
 from plotroom.core.merge_gate import GateSnapshot, load_gate_snapshot
 from plotroom.core.next_items import Item
 from plotroom.core.outbox import OutboxReadiness
@@ -600,15 +601,17 @@ class SqliteStore:
 
     async def list_decisions(
         self, governs: str | None, window: HistoryWindow = FIRST_WINDOW
-    ) -> list[Decision | DecisionLogRef]:
+    ) -> HistoryBatch[Decision | DecisionLogRef]:
         async with self._engine.connect() as connection, connection.begin():
+            if governs is not None:
+                window = await bound_filter(connection, window, asks=False)
             copies = await human_queue_sql.list_decisions(connection, governs, window)
             refs = (
                 await decision_log_sql.list_references(connection, "decision", False, window)
                 if governs is None
                 else []
             )
-            return [*copies, *refs]
+            return HistoryBatch([*copies, *refs], window.through)
 
     async def pending_ask_issues(self, repository: str) -> set[int]:
         async with self._engine.connect() as connection:
@@ -665,11 +668,13 @@ class SqliteStore:
 
     async def list_asks(
         self, stale_only: bool, window: HistoryWindow = FIRST_WINDOW
-    ) -> list[Ask | DecisionLogRef]:
+    ) -> HistoryBatch[Ask | DecisionLogRef]:
         async with self._engine.connect() as connection, connection.begin():
+            if stale_only:
+                window = await bound_filter(connection, window, asks=True)
             copies = await asks_sql.list_asks(connection, stale_only, window)
             refs = await decision_log_sql.list_references(connection, "ask", stale_only, window)
-            return [*copies, *refs]
+            return HistoryBatch([*copies, *refs], window.through)
 
     async def pull_request(self, repository: str, number: int) -> PullRequest | None:
         async with self._engine.connect() as connection:

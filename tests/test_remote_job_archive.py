@@ -146,6 +146,14 @@ async def test_reconcile_after_target_removal(tmp_path: Path, archive: str, acti
     async with project(tmp_path, clock) as ledger:
         await disabled_tick(ledger, clock)
         await blocked(ledger)
+        await ledger.execute(
+            ORCH,
+            "lane_start",
+            "unrelated",
+            {"lane": "other", "worker": "relay", "branch": "other", "work_items": []},
+        )
+        other = await ledger.execute(ORCH, "lane_archive", "retire-other", {"lane": "other"})
+        assert other.result["state"] == "archived"
     async with project(tmp_path, clock, replace(TARGET, root="/other")) as ledger:
         assert not (await ledger.remote_job_read(WORKER, LANE))["items"]
         with pytest.raises(LedgerError, match="outside this binding"):

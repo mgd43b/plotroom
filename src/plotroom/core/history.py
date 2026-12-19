@@ -17,13 +17,31 @@ _POSITION = re.compile(
 
 
 @dataclass(frozen=True)
+class HistoryBatch[T]:
+    """Matches and the last key examined if a sparse filter exhausted its scan."""
+
+    rows: list[T]
+    through: tuple[str, str] | None = None
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+
+@dataclass(frozen=True)
 class HistoryWindow:
     created_at: str = ""
     id: str = ""
-    limit: int = HISTORY_LIMIT
+    limit: int | None = HISTORY_LIMIT
+    through: tuple[str, str] | None = None
 
     @classmethod
-    def parse(cls, kind: ReferenceKind, limit: int, after: object) -> HistoryWindow:
+    def parse(
+        cls, kind: ReferenceKind, limit: int | None, after: object, *, enabled: bool
+    ) -> HistoryWindow:
+        if limit is None:
+            if not enabled and after is None:
+                return cls(limit=None)
+            limit = HISTORY_LIMIT
         if type(limit) is not int or not 1 <= limit <= HISTORY_LIMIT:
             raise LedgerError("invalid", f"limit must be an integer from 1 to {HISTORY_LIMIT}")
         if after is None:
@@ -39,14 +57,20 @@ class HistoryWindow:
                 return cls(match[1], match[2], limit)
         raise LedgerError("invalid", "invalid history continuation")
 
-    def page(self, kind: ReferenceKind, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    def page(
+        self, kind: ReferenceKind, rows: list[dict[str, Any]], through: tuple[str, str] | None
+    ) -> dict[str, Any]:
         """Merge at most one page plus one lookahead from each source."""
+        if self.limit is None:
+            return {f"{kind}s": rows}
         field = f"{kind}_id"
         rows.sort(key=lambda row: (row["created_at"], row[field]))
         result: dict[str, Any] = {f"{kind}s": rows[: self.limit]}
         if len(rows) > self.limit:
             last = rows[self.limit - 1]
-            result["next_after"] = f"{last['created_at']}|{last[field]}"
+            through = last["created_at"], last[field]
+        if through is not None:
+            result["next_after"] = "|".join(through)
         return result
 
 

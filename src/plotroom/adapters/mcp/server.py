@@ -36,7 +36,6 @@ from plotroom.adapters.mcp.proxy import DIRECTORY_HEADER
 from plotroom.core.clerk_import import PullImportRow, SkipImportRow, TriggerImportRow
 from plotroom.core.envelope import err, ok
 from plotroom.core.events import LedgerError
-from plotroom.core.history import HISTORY_LIMIT
 from plotroom.core.lane_binding import SessionCheckout
 from plotroom.core.ledger import Ledger
 from plotroom.core.outbox import lease_request_id
@@ -1429,12 +1428,13 @@ def build_app(
     async def decisions(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
         governs: HistoryText = None,
-        limit: StrictInt = HISTORY_LIMIT,
+        limit: StrictInt | None = None,
         after: HistoryText = None,
     ) -> dict[str, Any]:
-        """List up to 50 decisions by time, optionally filtered by exact ticket.
+        """List decisions, optionally filtered by exact ticket.
 
-        Pass next_after as after with the same filter.
+        Use limit (1 to 50) to page by creation time. With a decision log this defaults to 50.
+        Pass next_after as after with the same filter, even after an empty page.
         """
         try:
             caller = board_access(ctx)
@@ -1537,12 +1537,13 @@ def build_app(
     async def asks(  # pyright: ignore[reportUnusedFunction]
         ctx: Context[Any, Request],
         stale_only: bool = False,
-        limit: StrictInt = HISTORY_LIMIT,
+        limit: StrictInt | None = None,
         after: HistoryText = None,
     ) -> dict[str, Any]:
-        """List up to 50 asks by time, optionally only active stale asks.
+        """List asks, optionally only active stale asks.
 
-        Pass next_after as after with the same filter.
+        Use limit (1 to 50) to page by creation time. With a decision log this defaults to 50.
+        Pass next_after as after with the same filter, even after an empty page.
         """
         try:
             caller = board_access(ctx)

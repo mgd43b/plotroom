@@ -228,6 +228,8 @@ async def test_authenticated_reference_and_verbatim_copy(
         by_id: dict[str, dict[str, Any]] = {}
         while True:
             [record] = history["decisions"]
+            assert record["decision_id"] not in by_id
+            assert len(by_id) < 3
             by_id[record["decision_id"]] = record
             if "next_after" not in history:
                 break
@@ -245,3 +247,16 @@ async def test_authenticated_reference_and_verbatim_copy(
             text=f'every issue where state = open satisfies decision "{dec["decision_id"]}"',
         )
         assert not (await call("goal", name="approval"))["done"]
+
+        stale: list[str] = []
+        for n in range(3):
+            reference = {"entry_id": f"later-{n}"}
+            if n != 1:
+                reference["posted_at"] = "2000-01-01T00:00:00Z"
+            row = await call("ask", reference=reference, request_id=f"later-{n}")
+            if n != 1:
+                stale.append(row["ask_id"])
+        first = await call("asks", stale_only=True, limit=1)
+        final = await call("asks", stale_only=True, limit=1, after=first["next_after"])
+        assert [row["ask_id"] for row in first["asks"] + final["asks"]] == stale
+        assert "next_after" not in final

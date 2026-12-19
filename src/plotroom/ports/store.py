@@ -13,7 +13,7 @@ from plotroom.core.claims import Claim
 from plotroom.core.events import Event
 from plotroom.core.github import FetchCursor, FetchRetry, GitHubSummary, PullRequest
 from plotroom.core.github_projection import GitHubResource
-from plotroom.core.history import FIRST_WINDOW, HistoryWindow
+from plotroom.core.history import FIRST_WINDOW, HistoryBatch, HistoryWindow
 from plotroom.core.lanes import Lane
 from plotroom.core.next_items import Item
 from plotroom.core.pulls import PullListing
@@ -186,7 +186,7 @@ class Transaction(Protocol):
 
     async def goals_use_blockers(self) -> bool: ...
 
-    async def unsettled_asks(self, repository: str) -> list[Ask]: ...
+    async def unsettled_asks(self, repository: str, *, bounded: bool = True) -> list[Ask]: ...
 
     async def ask_comments(
         self, repository: str, issues: set[int]
@@ -477,11 +477,11 @@ class Store(Protocol):
 
     async def list_decisions(
         self, governs: str | None, window: HistoryWindow = FIRST_WINDOW
-    ) -> list[Decision | DecisionLogRef]: ...
+    ) -> HistoryBatch[Decision | DecisionLogRef]: ...
 
     async def list_asks(
         self, stale_only: bool, window: HistoryWindow = FIRST_WINDOW
-    ) -> list[Ask | DecisionLogRef]: ...
+    ) -> HistoryBatch[Ask | DecisionLogRef]: ...
 
     async def goals_use_blockers(self) -> bool: ...
 

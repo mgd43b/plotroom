@@ -16,14 +16,16 @@ _INSERT_DECISION = text("""
     INSERT INTO decisions (id, who, exact_words, where_ref, governs, settles, created_at)
     VALUES (:id, :who, :exact_words, :where_ref, :governs, :settles, :created_at)
 """)
-_LIST_DECISIONS = text("""
+_FILTER = """
     SELECT * FROM decisions AS decision
     WHERE (decision.created_at, decision.id) > (:stamp, :id)
+      AND (decision.created_at, decision.id) <= (:end, :last)
       AND (:governs IS NULL OR EXISTS (
         SELECT 1 FROM json_each(decision.governs) AS ticket WHERE ticket.value = :governs
     ))
-    ORDER BY decision.created_at, decision.id LIMIT :limit
-""")
+"""
+_LIST_DECISIONS = text(_FILTER + " ORDER BY decision.created_at, decision.id LIMIT :limit")
+_LEGACY_DECISIONS = text(_FILTER + " ORDER BY decision.rowid")
 
 
 async def insert_decision(connection: AsyncConnection, decision: Decision) -> None:
@@ -44,7 +46,10 @@ async def insert_decision(connection: AsyncConnection, decision: Decision) -> No
 async def list_decisions(
     connection: AsyncConnection, governs: str | None, window: HistoryWindow
 ) -> list[Decision]:
-    rows = await connection.execute(_LIST_DECISIONS, {"governs": governs, **seek(window)})
+    rows = await connection.execute(
+        _LEGACY_DECISIONS if window.limit is None else _LIST_DECISIONS,
+        {"governs": governs, **seek(window)},
+    )
     return [decision_from_row(row) for row in rows]
 
 

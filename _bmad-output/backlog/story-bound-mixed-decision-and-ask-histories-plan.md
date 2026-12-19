@@ -71,3 +71,14 @@ Three medium findings patched, none deferred.
 
 - `uv run --frozen python -m pytest -q tests/test_decision_log*.py tests/test_human_queue.py tests/test_ask_checks.py tests/test_migrations.py` should pass, including compatibility, replay and migration.
 - Run Ruff check and format check, Pyright and `uv run --frozen python tests/depcheck.py`. No new dependencies.
+
+## Code Review
+
+### 2026-12-19
+
+- [x] Preserved the complete lists, decision insertion order and immediate copy checks for a project without a decision log or explicit page arguments. A 51-copy fixture failed before this change. The MCP handlers expose continuations, while the internal list-only helpers now refuse a partial result.
+- [x] Bounded sparse ticket and stale filters. An indexed key lookup caps each scan at 50 candidates. A page with no matches can advance to the next range. Added missing-ticket and no-stale cases, a continuation query plan check and progress assertions.
+- [x] Verified the entire second round, including new arrivals, eight persisted reminders and stable original IDs. Interleaved the second repository read before clearing progress.
+- [x] Verified stale-only continuations over HTTP and stdio with fresh and settled asks interleaved.
+
+All three record writers use fixed-precision UTC creation timestamps. The active reminder key is derived from its kind and subject even when snoozed. The work bound covers pending ask rows. GitHub issue synchronization and the amount of comment evidence for one selected issue retain their existing behavior.

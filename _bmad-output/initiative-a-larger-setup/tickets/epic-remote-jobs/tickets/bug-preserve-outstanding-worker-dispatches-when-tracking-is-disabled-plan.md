@@ -66,3 +66,9 @@ Quick review found no issues. No findings were deferred.
 
 - `uv run --frozen python -m pytest -q tests/test_remote_job*.py tests/test_archive_settle.py` should pass all worker and settlement cases.
 - Check changed Python files with Ruff and Pyright. Inspect worker traces and the persisted action and result records across reopens.
+
+## Code Review
+
+### 2026-12-19
+
+- [x] Added an unrelated lane to the opt-out fixture. Its successful archive proves the outstanding worker dispatch blocks only the original lane.

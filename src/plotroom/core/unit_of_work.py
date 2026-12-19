@@ -622,8 +622,8 @@ class UnitOfWork:
         await self.index_search_record(ask_record(ask))
         self._ask_repositories.add(ask.repository)
 
-    async def unsettled_asks(self, repository: str) -> list[Ask]:
-        return await self._tx.unsettled_asks(repository)
+    async def unsettled_asks(self, repository: str, *, bounded: bool = True) -> list[Ask]:
+        return await self._tx.unsettled_asks(repository, bounded=bounded)
 
     async def ask_comments(
         self, repository: str, issues: set[int]
@@ -639,7 +639,7 @@ class UnitOfWork:
         self, repository: str | None, human_login: str | None, stale_days: int, *, references: bool
     ) -> None:
         if repository is not None and (self._tick or repository in self._ask_repositories):
-            await reconcile_asks(self, repository, human_login, stale_days)
+            await reconcile_asks(self, repository, human_login, stale_days, bounded=references)
         if not references:
             return
         refs = await self._tx.pending_reference_asks() if self._tick else self._new_reference_asks

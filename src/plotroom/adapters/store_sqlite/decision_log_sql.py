@@ -20,6 +20,7 @@ _INSERT = text("""
 _LIST = text("""
     SELECT ref.* FROM decision_log_refs AS ref
     WHERE ref.kind = :kind AND (ref.created_at, ref.id) > (:stamp, :id)
+      AND (ref.created_at, ref.id) <= (:end, :last)
       AND (NOT :stale_only OR EXISTS (
         SELECT 1 FROM next_items AS item
         WHERE item.dedup_key = 'ask_stale:' || ref.id AND item.state != 'closed'

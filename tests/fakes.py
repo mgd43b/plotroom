@@ -24,7 +24,7 @@ from plotroom.core.catalog import Catalog
 from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
 from plotroom.core.claims import OVERLAP_KINDS, Claim
 from plotroom.core.commands import Command, CommandError, CommandRegistry
-from plotroom.core.decision_log import DecisionLogRef, ReferenceKind
+from plotroom.core.decision_log import DecisionLogRef
 from plotroom.core.events import AppendResult, EventKind, EventRegistry, FieldSpec, NewEvent
 from plotroom.core.events import Event as StoredEvent
 from plotroom.core.github import (
@@ -61,7 +61,13 @@ from plotroom.core.goal_projection import (
     project_goal_facts,
     verified_issue_projection,
 )
-from plotroom.core.history import FIRST_WINDOW, PENDING_LIMIT, HistoryWindow
+from plotroom.core.history import (
+    FIRST_WINDOW,
+    HISTORY_LIMIT,
+    PENDING_LIMIT,
+    HistoryBatch,
+    HistoryWindow,
+)
 from plotroom.core.human_queue import Decision
 from plotroom.core.lane_binding import SessionCheckout
 from plotroom.core.lanes import Lane, with_projected_pr
@@ -674,8 +680,14 @@ class _MemoryTransaction:
         self._live()
         self.asks[ask.ask_id] = ask
 
-    async def unsettled_asks(self, repository: str) -> list[Ask]:
+    async def unsettled_asks(self, repository: str, *, bounded: bool = True) -> list[Ask]:
         self._live()
+        if not bounded:
+            return [
+                ask
+                for ask in self.asks.values()
+                if ask.repository == repository and ask.settled_by is None
+            ]
         return self._pending(
             repository,
             {
@@ -1179,39 +1191,44 @@ class MemoryStore:
         reader.freeze_reason = self._freeze_reason
         return await load_gate_snapshot(reader, repository, number)
 
-    def _list_references(
-        self, kind: ReferenceKind, stale_only: bool = False, window: HistoryWindow = FIRST_WINDOW
-    ) -> list[DecisionLogRef]:
-        stale = {
-            i.subject_ref
-            for i in self._items.values()
-            if i.kind == ASK_STALE and i.state != "closed"
-        }
-        return sorted(
-            (
-                r
-                for r in self._references.values()
-                if r.kind == kind
-                and (not stale_only or r.id in stale)
-                and (r.created_at, r.id) > (window.created_at, window.id)
-            ),
-            key=lambda r: (r.created_at, r.id),
-        )[: window.limit + 1]
+    @staticmethod
+    def _history[T](
+        rows: list[tuple[str, str, T]],
+        window: HistoryWindow,
+        matches: Callable[[str, T], bool] | None,
+    ) -> HistoryBatch[T]:
+        through = None
+        if window.limit is not None:
+            rows = sorted(
+                (r for r in rows if r[:2] > (window.created_at, window.id)), key=lambda r: r[:2]
+            )
+            if matches and len(rows) > HISTORY_LIMIT:
+                rows = rows[:HISTORY_LIMIT]
+                through = rows[-1][:2]
+        selected = [row for _, key, row in rows if matches is None or matches(key, row)]
+        return HistoryBatch(selected[: window.limit + 1 if window.limit else None], through)
 
     async def list_decisions(
         self, governs: str | None, window: HistoryWindow = FIRST_WINDOW
-    ) -> list[Decision | DecisionLogRef]:
-        copies = sorted(
-            (
-                copy.deepcopy(d)
-                for d in self._decisions
-                if (governs is None or governs in d.governs)
-                and (d.created_at, d.decision_id) > (window.created_at, window.id)
-            ),
-            key=lambda d: (d.created_at, d.decision_id),
-        )[: window.limit + 1]
-        refs = self._list_references("decision", window=window) if governs is None else []
-        return [*copies, *refs]
+    ) -> HistoryBatch[Decision | DecisionLogRef]:
+        rows: list[tuple[str, str, Decision | DecisionLogRef]] = [
+            (d.created_at, d.decision_id, copy.deepcopy(d)) for d in self._decisions
+        ]
+        if governs is not None:
+            return self._history(
+                rows, window, lambda _, d: isinstance(d, Decision) and governs in d.governs
+            )
+        rows.extend(
+            sorted(
+                (
+                    (r.created_at, r.id, r)
+                    for r in self._references.values()
+                    if r.kind == "decision"
+                ),
+                key=lambda r: r[:2],
+            )
+        )
+        return self._history(rows, window, None)
 
     async def pending_ask_issues(self, repository: str) -> set[int]:
         return {
@@ -1253,23 +1270,22 @@ class MemoryStore:
 
     async def list_asks(
         self, stale_only: bool, window: HistoryWindow = FIRST_WINDOW
-    ) -> list[Ask | DecisionLogRef]:
+    ) -> HistoryBatch[Ask | DecisionLogRef]:
         stale = {
             item.subject_ref
             for item in self._items.values()
             if item.kind == ASK_STALE and item.state != "closed"
         }
-        copies = sorted(
-            (
-                ask
-                for ask in self._asks.values()
-                if (not stale_only or ask.ask_id in stale)
-                and (ask.created_at, ask.ask_id) > (window.created_at, window.id)
-            ),
-            key=lambda ask: (ask.created_at, ask.ask_id),
-        )[: window.limit + 1]
-        refs = self._list_references("ask", stale_only, window)
-        return [*copies, *refs]
+        rows: list[tuple[str, str, Ask | DecisionLogRef]] = sorted(
+            ((a.created_at, a.ask_id, a) for a in self._asks.values()), key=lambda r: r[:2]
+        )
+        rows.extend(
+            sorted(
+                ((r.created_at, r.id, r) for r in self._references.values() if r.kind == "ask"),
+                key=lambda r: r[:2],
+            )
+        )
+        return self._history(rows, window, (lambda key, _: key in stale) if stale_only else None)
 
     async def pull_request(self, repository: str, number: int) -> PullRequest | None:
         return self._pulls.get((repository, number))

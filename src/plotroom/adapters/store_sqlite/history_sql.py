@@ -1,12 +1,13 @@
 """History seeks and transaction-local advancement of the pending ask streams."""
 
 import json
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy import Row, TextClause, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from plotroom.core.history import PENDING_LIMIT, HistoryWindow
+from plotroom.core.history import HISTORY_LIMIT, PENDING_LIMIT, HistoryWindow
 
 _POSITION = text("SELECT value FROM project_meta WHERE key = :key")
 _ADVANCE = text("""
@@ -16,8 +17,46 @@ _ADVANCE = text("""
 _WRAP = text("DELETE FROM project_meta WHERE key = :key")
 
 
+# Bound filter work even when no candidate matches. Both arms seek on their
+# chronological indexes. Only two keys cross the SQLite boundary.
+_DECISION_KEYS = text("""
+    SELECT created_at, id FROM decisions WHERE (created_at,id) > (:stamp,:id)
+    ORDER BY created_at,id LIMIT 2 OFFSET :skip
+""")
+_ASK_KEYS = text("""
+    SELECT created_at, id FROM human_asks WHERE (created_at,id) > (:stamp,:id)
+    UNION ALL
+    SELECT created_at, id FROM decision_log_refs
+    WHERE kind='ask' AND (created_at,id) > (:stamp,:id)
+    ORDER BY created_at,id LIMIT 2 OFFSET :skip
+""")
+
+
+async def bound_filter(
+    connection: AsyncConnection, window: HistoryWindow, *, asks: bool
+) -> HistoryWindow:
+    if window.limit is None:
+        return window
+    keys = (
+        await connection.execute(
+            _ASK_KEYS if asks else _DECISION_KEYS,
+            {"stamp": window.created_at, "id": window.id, "skip": HISTORY_LIMIT - 1},
+        )
+    ).all()
+    if len(keys) < 2:
+        return window
+    return replace(window, through=(keys[0].created_at, keys[0].id))
+
+
 def seek(window: HistoryWindow) -> dict[str, Any]:
-    return {"stamp": window.created_at, "id": window.id, "limit": window.limit + 1}
+    end, last = window.through or ("~", "")
+    return {
+        "stamp": window.created_at,
+        "id": window.id,
+        "end": end,
+        "last": last,
+        "limit": window.limit + 1 if window.limit is not None else -1,
+    }
 
 
 async def pending_page(

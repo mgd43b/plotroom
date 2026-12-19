@@ -27,6 +27,7 @@ _SAVE_ASK = text("""
 _LIST_ASKS = text("""
     SELECT ask.* FROM human_asks AS ask
     WHERE (ask.created_at, ask.id) > (:stamp, :id)
+      AND (ask.created_at, ask.id) <= (:end, :last)
       AND (NOT :stale_only OR EXISTS (
         SELECT 1 FROM next_items AS item
         WHERE item.dedup_key = 'ask_stale:' || ask.id AND item.state != 'closed'
@@ -119,7 +120,18 @@ async def pending_ask_issues(connection: AsyncConnection, repository: str) -> se
     return {row.issue for row in rows}
 
 
-async def unsettled_asks(connection: AsyncConnection, repository: str) -> list[Ask]:
+async def unsettled_asks(
+    connection: AsyncConnection, repository: str, *, bounded: bool
+) -> list[Ask]:
+    if not bounded:
+        all_rows = await connection.execute(
+            text(
+                "SELECT * FROM human_asks WHERE repository=:repository "
+                "AND settled_by IS NULL ORDER BY id"
+            ),
+            {"repository": repository},
+        )
+        return [ask_from_row(row) for row in all_rows]
     rows = await pending_page(
         connection, f"asks.copies.{repository}", _HIGHEST, _UNSETTLED, repository=repository
     )

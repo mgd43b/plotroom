@@ -71,3 +71,11 @@ Two medium gaps patched, neither deferred.
 
 - `uv run --frozen python -m pytest -q tests/test_larger_setup_reconnect.py` must pass in ordinary discovery without live resources. Check that each acceptance assertion detects a corresponding fault with temporary mutations.
 - Run Ruff and Pyright on the new fixture. The lane verifies the surrounding suites.
+
+## Code Review
+
+### 2026-12-19
+
+- [x] Checked the persisted landing history and both recipient IDs immediately after the second initialization, before replay could repair a missing observation.
+
+Each recipient has exactly one expected item of its kind. The scenario follows any continuation it receives. The multiple-item and omitted-detail case remains covered separately by `tests/test_snapshot.py`.

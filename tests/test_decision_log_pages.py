@@ -65,8 +65,11 @@ async def test_bounded_mixed_pages(
     clock = FixedClock()
     async with opened(tmp_path, URL, clock=clock) as (store, ledger):
         seed(store.path, clock, size)
-        assert len(await ledger.list_decisions(ORCHESTRATOR, None)) == 50
-        assert len(await ledger.list_asks(ORCHESTRATOR, False)) == 50
+        # The old list-only helpers cannot return a continuation. Never silently truncate.
+        with pytest.raises(LedgerError, match="decision_page"):
+            await ledger.list_decisions(ORCHESTRATOR, None)
+        with pytest.raises(LedgerError, match="ask_page"):
+            await ledger.list_asks(ORCHESTRATOR, False)
         metrics: dict[str, Any] = {"rows_per_source": size}
         for key, prefix, field in (("decisions", "dec", "decision_id"), ("asks", "ask", "ask_id")):
             seen: list[str] = []
@@ -101,8 +104,10 @@ async def test_bounded_mixed_pages(
             page = await ledger.decision_page(ORCHESTRATOR, "#42", limit=7, after=after)
             matched.extend(row["decision_id"] for row in page["decisions"])
             assert len(page["decisions"]) <= 7
+            assert len(matched) <= size // 4
             if "next_after" not in page:
                 break
+            assert page["next_after"] > (after or "")
             after = page["next_after"]
         assert matched == [f"dec_{n:06}" for n in range(3, size, 4)]
         report(request, "history", metrics)
@@ -154,7 +159,16 @@ async def test_bounded_pending_rounds(
         assert refs[size:] == refs[:50]
         for n in range(50, size + 50, 50):
             await ledger.append("system", NewEvent("core", "core.tick", f"again-{n}"))
-        assert (await open_checks(ledger)).items() >= checks.items()
+        assert copies[size:] == [f"ask_{n:06}" for n in range(size + 50)]
+        assert refs[size:] == [f"ask_ref_{n:06}" for n in range(size + 50)]
+        expected = set(checks) | {(ASK_STALE, key) for key in copies[-2:] + refs[-2:]}
+        final = await open_checks(ledger)
+        assert set(final) == expected
+        assert final.items() >= checks.items()
+        with closing(sqlite3.connect(store.path)) as db:
+            assert db.execute(
+                "SELECT count(*) FROM next_items WHERE kind = 'ask_stale'"
+            ).fetchone() == (8,)
         metrics = {"rows_per_source": size, "pending_rows": passes}
         report(request, "pending", metrics)
 
@@ -165,6 +179,8 @@ async def test_pending_progress_is_atomic_and_independent(tmp_path: Path) -> Non
         async with store.transaction() as tx:
             first = await tx.unsettled_asks(REPO)
             links = await tx.pending_reference_asks()
+        async with store.transaction() as tx:
+            assert not await tx.unsettled_asks("foreign/repo")
 
         async def abort() -> None:
             async with store.transaction() as tx:
@@ -175,8 +191,7 @@ async def test_pending_progress_is_atomic_and_independent(tmp_path: Path) -> Non
         with pytest.raises(RuntimeError, match="abort"):
             await abort()
         async with store.transaction() as tx:
-            assert len(await tx.unsettled_asks(REPO)) == 2
-            assert not await tx.unsettled_asks("foreign/repo")
+            assert [a.ask_id for a in await tx.unsettled_asks(REPO)] == ["ask_000050", "ask_000051"]
         async with store.transaction() as tx:
             assert await tx.unsettled_asks(REPO) == first
             assert len(await tx.pending_reference_asks()) == 2
@@ -251,8 +266,10 @@ async def test_history_and_pending_sql_seek_and_limit_before_materializing(tmp_p
         engine = store._engine.sync_engine  # pyright: ignore[reportPrivateUsage]
         event.listen(engine, "after_cursor_execute", capture)
         try:
-            await ledger.decision_page("observer", "#42", limit=3)
-            await ledger.ask_page("observer", False, limit=3)
+            decisions = await ledger.decision_page("observer", "#42", limit=3)
+            await ledger.decision_page("observer", "#42", limit=3, after=decisions["next_after"])
+            asks = await ledger.ask_page("observer", False, limit=3)
+            await ledger.ask_page("observer", True, limit=3, after=asks["next_after"])
             async with store.transaction() as tx:
                 await tx.unsettled_asks(REPO)
                 await tx.pending_reference_asks()
@@ -261,9 +278,15 @@ async def test_history_and_pending_sql_seek_and_limit_before_materializing(tmp_p
 
         # Re-execute the captured statements against the unchanged history fixture.
         expected = [
+            ("ix_decisions_created", 2),
+            ("ix_decisions_created", 4),
+            ("ix_decisions_created", 2),
             ("ix_decisions_created", 4),
             ("ix_human_asks_created", 4),
             ("ix_log_refs_created", 4),
+            ("ix_human_asks_created", 2),
+            ("ix_human_asks_created", 0),
+            ("ix_log_refs_created", 0),
             ("ix_pending_human_asks", 1),
             ("ix_pending_human_asks", 50),
             ("ix_pending_log_asks", 1),
@@ -318,3 +341,46 @@ async def test_page_cannot_split_a_settlement(
         after = await ledger.list_asks(ORCHESTRATOR, False)
         assert after[0]["settled_by"] is not None
         assert after[0]["settled_by"] == after[1]["settled_by"]
+
+
+async def test_default_copy_only_project_keeps_all_records_and_immediate_checks(
+    tmp_path: Path,
+) -> None:
+    clock = FixedClock()
+    async with opened(tmp_path, None, github=True, clock=clock) as (store, ledger):
+        seed(store.path, clock, 51)
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.execute("DELETE FROM decision_log_refs")
+        decisions = await ledger.decision_page(ORCHESTRATOR, None)
+        assert [d["decision_id"] for d in decisions["decisions"]] == [
+            f"dec_{n:06}" for n in reversed(range(51))
+        ]
+        assert "next_after" not in decisions
+        assert len(await ledger.list_asks(ORCHESTRATOR, False)) == 51
+        assert len((await ledger.ask_page(ORCHESTRATOR, False, limit=5))["asks"]) == 5
+        await ledger.append("system", NewEvent("core", "core.tick", "tick"))
+        assert set(await open_checks(ledger)) == {
+            (ASK_STALE, "ask_000049"),
+            (ASK_STALE, "ask_000050"),
+        }
+
+
+async def test_sparse_filters_advance_even_across_empty_pages(tmp_path: Path) -> None:
+    async with opened(tmp_path, URL) as (store, ledger):
+        seed(store.path, FixedClock(), 105)
+        for kind in ("decisions", "asks"):
+            after = None
+            for _ in range(6):
+                page = (
+                    await ledger.decision_page(ORCHESTRATOR, "#absent", after=after)
+                    if kind == "decisions"
+                    else await ledger.ask_page(ORCHESTRATOR, True, after=after)
+                )
+                assert page[kind] == []
+                if "next_after" not in page:
+                    assert after is not None
+                    break
+                assert page["next_after"] > (after or "")
+                after = page["next_after"]
+            else:
+                pytest.fail("sparse history failed to terminate")

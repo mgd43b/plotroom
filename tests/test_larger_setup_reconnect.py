@@ -224,6 +224,11 @@ async def test_delayed_train_and_worker_pages_survive_reconnect(
             if first_history is None:
                 await check_history(ledger, train, landed=False)
                 assert not await items(ledger, REMERGE, WAITING)
+            else:
+                assert await check_history(ledger, train, landed=True) == first_history
+                for kind, role in RECIPIENTS.items():
+                    [saved] = await items(ledger, kind, role)
+                    assert saved.id == ids[kind]
             await ledger.run("system", lambda uow: observe(uow, train, CANDIDATE))
             if first_history is None:
                 await ledger.refresh_conflicts()

@@ -287,19 +287,23 @@ the caller's role, and anything not allowed is refused with `forbidden`. The obs
 
 ## Page through decisions and asks
 
-`decisions` and `asks` return up to 50 records by default. Set `limit` to an integer from 1
-through 50. Each list interleaves copies and references by ascending creation time, then
-by local ID. When the reply includes `next_after`, pass it unchanged as `after` with the
-same tool and filter. Reading resumes just after the last returned pair, even when several
-records share a timestamp. The final page omits `next_after`.
+With `decision_log` configured, `decisions` and `asks` return up to 50 records by default.
+Without it, calls that omit paging arguments keep the original complete lists and ordering.
+In either setup, set `limit` to an integer from 1 through 50 to request a page. Pages
+interleave copies and references by ascending creation time, then by local ID.
+When a reply includes `next_after`, pass it unchanged as `after` with the same tool and
+filter. The cursor advances past the last examined pair, even across timestamp ties.
+Stop when the reply omits `next_after`.
 
 `decisions(governs="owner/repo#42", limit=10)` returns only full decisions governing that
 exact ticket. `asks(stale_only=true)` includes open and snoozed stale reminders and excludes
-settled asks. Both filters apply before the page limit. Each call reads current records, so
-start again from the first page to pick up changes behind the cursor.
+settled asks. A filtered page examines at most 50 candidates, so a sparse filter can
+return an empty page with a continuation. Each call reads current records. Start again
+from the first page to pick up changes behind the cursor.
 
-Each tick checks up to 50 pending GitHub copies per repository and, when enabled, up to
-50 pending references separately. GitHub projection updates and copy writes can also
+Without `decision_log`, each tick still checks all pending GitHub copies. With it enabled,
+each tick checks up to 50 pending copies per repository and up to 50 pending references.
+GitHub projection updates and copy writes can also
 advance the copy checks. A new reference gets checked immediately. Each round stops at
 the highest pending ID it started with, then wraps on the next pass. Progress commits
 with the reminders and survives restarts. For a steady backlog of 125 pending asks of one
