@@ -181,9 +181,7 @@ class Ledger:
         self._store = store
         self._search = search
         self._semantic_search = semantic_search
-        self._job_settings = (
-            (store.project_id, catalog.remote_jobs) if catalog.remote_jobs else None
-        )
+        self._job_settings = (store.project_id, catalog.remote_jobs)
         self._catalog = catalog
         self.evidence_source: WorkItemSource | None = None
         self._clock = clock
@@ -356,7 +354,7 @@ class Ledger:
         cancel_id: str | None = None,
         checkout: SessionCheckout | None = None,
     ) -> dict[str, Any]:
-        if not self._job_settings:
+        if not self._catalog.remote_jobs:
             raise LedgerError("unavailable", "remote jobs are disabled")
 
         async def read(tx: Transaction) -> dict[str, Any]:

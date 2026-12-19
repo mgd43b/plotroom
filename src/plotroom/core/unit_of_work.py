@@ -149,8 +149,9 @@ class UnitOfWork:
         activity_repository: str | None = None,
     ) -> None:
         self._tx = tx
+        self._job_project = job_settings[0] if job_settings else None
         self.jobs: RemoteJobs | None = None
-        if job_settings:
+        if job_settings and job_settings[1]:
             if not isinstance(tx, RemoteJobWriter):
                 raise TypeError("configured store cannot track remote jobs")
             self.jobs = RemoteJobs(self, tx.remote_jobs, *job_settings)
@@ -658,10 +659,12 @@ class UnitOfWork:
     async def save_lane(self, lane: Lane) -> None:
         from plotroom.core.evidence import REQUEST
 
+        # Removing targets disables the service but cannot retire a worker's dispatch.
         if (
             lane.state == "archived"
-            and self.jobs
-            and await self.jobs.store.outstanding(self.jobs.project, lane.id)
+            and self._job_project is not None
+            and isinstance(self._tx, RemoteJobWriter)
+            and await self._tx.remote_jobs.outstanding(self._job_project, lane.id)
         ):
             raise LedgerError("conflict", "reconcile outstanding remote jobs before archiving")
         check_conflicts = self.conflict_repository and not self._conflicts_changed

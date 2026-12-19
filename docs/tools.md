@@ -574,3 +574,11 @@ The journal keys are `start:<job_id>` and `cancel:<job_id>:<cancel_id>`. Knowing
 alone never authorizes execution. Pass `cancel_id` to `remote_job_status` for the current
 outcome. Reconcile dispatched jobs and cancellation outcomes before archiving the lane.
 The orchestrator can still read completed results after archival.
+
+Removing the last target disables job tools and polling. Both `lane_archive` and
+`lane_archive_settle` still refuse while a dispatched start or cancellation needs
+reconciliation, even if the job finished before the cancellation outcome arrived.
+Restore the original host alias, job name and root in the same project and restart
+Plotroom. A different root cannot receive the report. Have the assigned worker check
+its inbox and journal, then report the original result or cancellation outcome without
+repeating the action. Retry the archive after reconciliation.
