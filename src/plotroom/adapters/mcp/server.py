@@ -278,6 +278,7 @@ def build_app(
     authenticate: Authenticate,
     backup: Backup | None = None,
     bridge_enabled: bool = False,
+    remote_jobs_enabled: bool = False,
     pickup_enabled: bool = False,
     evidence_enabled: bool = False,
     trains_enabled: bool = False,
@@ -443,6 +444,164 @@ def build_app(
             return ok({"brief": text})
         except LedgerError as exc:
             return err(exc.code, exc.message)
+
+    if remote_jobs_enabled:
+
+        @server.tool()
+        async def remote_job_request(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request], request_id: str, lane: str, host: str, name: str
+        ) -> dict[str, Any]:
+            """Orchestrator only. Reserve one allowed worker job by stable request ID."""
+            return await execute_command(
+                ctx,
+                "remote_job_request",
+                request_id,
+                {"lane": lane, "request": request_id, "host": host, "name": name},
+            )
+
+        @server.tool()
+        async def remote_job_status(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request], lane: str, request: str, cancel_id: str | None = None
+        ) -> dict[str, Any]:
+            """Orchestrator only. Read a job result and optional cancellation state."""
+            try:
+                caller = board_access(ctx)
+                if caller.ledger is None:
+                    raise LedgerError("unavailable", "the project ledger is unavailable")
+                return ok(
+                    await caller.ledger.remote_job_read(
+                        caller.identity.role, lane, request=request, cancel_id=cancel_id
+                    )
+                )
+            except LedgerError as exc:
+                return err(exc.code, exc.message)
+
+        @server.tool()
+        async def remote_job_inbox(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request], lane: str, after: str = ""
+        ) -> dict[str, Any]:
+            """Worker only. List outstanding requests after a request key. Grants no authority."""
+            try:
+                caller = board_access(ctx)
+                if caller.ledger is None:
+                    raise LedgerError("unavailable", "the project ledger is unavailable")
+                return ok(
+                    await caller.ledger.remote_job_read(
+                        caller.identity.role, lane, after=after, checkout=caller.checkout
+                    )
+                )
+            except LedgerError as exc:
+                return err(exc.code, exc.message)
+
+        @server.tool()
+        async def remote_job_start(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request], request_id: str, lane: str, request: str, job_id: str
+        ) -> dict[str, Any]:
+            """Worker only. Take a start once. Reconcile a missing dispatch without starting."""
+            return await execute_command(
+                ctx,
+                "remote_job_start",
+                request_id,
+                {"lane": lane, "request": request, "job_id": job_id},
+            )
+
+        @server.tool()
+        async def remote_job_report(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            request_id: str,
+            lane: str,
+            request: str,
+            job_id: str,
+            host: str,
+            log_path: str,
+            result_path: str,
+            observed_at: str,
+            state: str,
+            instance: str | None = None,
+            exit_status: StrictInt | None = None,
+            body: str | None = None,
+        ) -> dict[str, Any]:
+            """Worker only. Report the exact job, observation and optional complete result."""
+            args: dict[str, Any] = {
+                "lane": lane,
+                "request": request,
+                "job_id": job_id,
+                "host": host,
+                "log_path": log_path,
+                "result_path": result_path,
+                "observed_at": observed_at,
+                "state": state,
+            }
+            if instance is not None:
+                args["instance"] = instance
+            if exit_status is not None:
+                args["exit_status"] = exit_status
+            if body is not None:
+                args["body"] = body
+            return await execute_command(ctx, "remote_job_report", request_id, args)
+
+        @server.tool()
+        async def remote_job_cancel(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request], request_id: str, lane: str, request: str, job_id: str
+        ) -> dict[str, Any]:
+            """Orchestrator only. Request a fresh worker check. A refusal spends this ID."""
+            return await execute_command(
+                ctx,
+                "remote_job_cancel",
+                request_id,
+                {"lane": lane, "request": request, "job_id": job_id, "cancel_id": request_id},
+            )
+
+        @server.tool()
+        async def remote_job_dispatch_cancel(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            request_id: str,
+            lane: str,
+            request: str,
+            job_id: str,
+            cancel_id: str,
+            host: str,
+            observed_at: str,
+            state: str,
+            instance: str | None = None,
+        ) -> dict[str, Any]:
+            """Worker only. Supply a new check. Recheck identity and expiry before signaling."""
+            args = {
+                "lane": lane,
+                "request": request,
+                "job_id": job_id,
+                "host": host,
+                "cancel_id": cancel_id,
+                "observed_at": observed_at,
+                "state": state,
+            }
+            if instance is not None:
+                args["instance"] = instance
+            return await execute_command(ctx, "remote_job_dispatch_cancel", request_id, args)
+
+        @server.tool()
+        async def remote_job_outcome(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            request_id: str,
+            lane: str,
+            request: str,
+            cancel_id: str,
+            key: str,
+            outcome: str,
+        ) -> dict[str, Any]:
+            """Worker only. Record canceled or refused for a dispatched cancellation key."""
+            return await execute_command(
+                ctx,
+                "remote_job_outcome",
+                request_id,
+                {
+                    "lane": lane,
+                    "request": request,
+                    "cancel_id": cancel_id,
+                    "key": key,
+                    "outcome": outcome,
+                },
+            )
 
     if evidence_enabled:
 

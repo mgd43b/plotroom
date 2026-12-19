@@ -335,6 +335,9 @@ published separately, so the version it runs can be behind the latest release.
 - [Work-item evidence](docs/features.md#work-item-evidence) is opt-in per project. Releases
   unlock requests for individual checks. Failed checks return to the assigned lane, and a pass
   requires every current receipt. Live verification is pending.
+- [Remote job recovery](docs/tools.md#recover-remote-jobs) is opt-in per project. Workers
+  launch and cancel jobs. Plotroom tracks their reports, collects results after disconnect
+  and refuses cancellation without fresh identification. Live verification is pending.
 - **Not done yet:** Plotroom's own merges and branch updates run only against test fixtures, and
   this repository's own clerk doesn't run on Plotroom yet. The details are below.
 

@@ -157,6 +157,8 @@ class ProjectRuntime:
                 await uow.replace_work_items(items)
             await record_budget_observations(uow, readings)
             await uow.retire_stale_outbox()
+            if uow.jobs:
+                await uow.jobs.poll()
             if uow.pickup:
                 await monitor_lanes(uow)
                 await sweep_pickups(uow)
