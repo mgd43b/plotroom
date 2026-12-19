@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import logging
 import os
 import signal
@@ -140,7 +141,19 @@ class _Server(uvicorn.Server):
         await asyncio.shield(self.shutdown_task(sockets))
 
     async def startup(self, sockets: Any = None) -> None:
-        await super().startup(sockets=sockets)
+        try:
+            await super().startup(sockets=sockets)
+        except SystemExit as exc:
+            # Uvicorn exits inside its bind error handler. Autostart reads the last error.
+            error = exc.__context__
+            if isinstance(error, OSError) and error.errno == errno.EADDRINUSE:
+                hint = "Change the top-level port setting to a free port or use port = 0."
+                if "PLOTROOM_PORT" in os.environ:
+                    hint += " Change or unset PLOTROOM_PORT first because it overrides the config."
+                log.error(
+                    "Cannot bind to port %d. Address already in use. %s", self.config.port, hint
+                )
+            raise
         if self.started and not self._started_future.done():
             bound: Any = self.servers[0].sockets[0].getsockname()
             host = str(bound[0])

@@ -15,6 +15,16 @@ data_dir = "plotroom-data"
 [projects.example.workers.agent]
 ```
 
+### Choose a local listen port
+
+The default is `127.0.0.1:8765`. If the port is busy, Plotroom stops and tells you which
+port it tried. Add a top-level `port` setting above the first table in `plotroom.toml`,
+for example `port = 8766`. Or set `port = 0` to choose a free port on each start.
+Local clients using the same config discover the actual port. If you set `PLOTROOM_PORT`,
+change it or unset it first because it overrides the file.
+
+### Start the daemon and connect
+
 From the checkout, run `uv run --locked plotroom serve --config ../plotroom.toml` in one
 terminal. In a second terminal, from the same checkout, issue a project-scoped token for each role.
 

@@ -10,7 +10,7 @@ hitl: false
 risk: low
 tracker_id: "521"
 remote: "https://github.com/mgd43b/plotroom/issues/521"
-tracker_status: backlog
+tracker_status: review
 ---
 
 # fix: Explain how to change a busy listen port

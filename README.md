@@ -85,7 +85,10 @@ uv tool install --python 3.14 --managed-python plotroom
 [projects.myapp.workers.codex-1]
 ```
 
-**3. Start the daemon** and leave it running. It listens on `127.0.0.1:8765`.
+**3. Start the daemon** and leave it running. It listens on `127.0.0.1:8765` by default.
+If that port is busy, add a top-level setting such as `port = 8766` **before the first
+`[projects.…]` table**. Use `port = 0` to let the system choose a free port. Local clients
+find it automatically. If set, `PLOTROOM_PORT` overrides the file.
 
 ```sh
 plotroom serve
@@ -122,10 +125,9 @@ default_tools_approval_mode = "approve"
 **7. Check it.** Ask each session to call `snapshot`. `data.project` should be `myapp`.
 
 <details>
-<summary><strong>More setup detail</strong>: ports, GitHub token, uvx, per-tool approval, a second Codex worker, lanes, the <code>connect</code> flags</summary>
+<summary><strong>More setup detail</strong>: ledger, GitHub token, uvx, per-tool approval, a second Codex worker, lanes, the <code>connect</code> flags</summary>
 
-- **Port.** To change it, set `port` at the top of the config. `port = 0` picks a free one, and
-  local clients still find it. The ledger goes in `~/.local/share/plotroom`.
+- **Ledger.** The ledger goes in `~/.local/share/plotroom`.
 - **GitHub reads**, which `merge_gate`, `prs`, checklists and goals need, come from a token the
   daemon reads from `PLOTROOM_<PROJECT>_GITHUB_TOKEN` (for project `myapp`, `PLOTROOM_MYAPP_GITHUB_TOKEN`)
   or a `token_file`. A private repository needs a classic token (the `repo` scope) or a GitHub
@@ -302,7 +304,8 @@ published separately, so the version it runs can be behind the latest release.
 
 - **Works today:** lanes, claims and overlaps, `next` and `wait`, `merge_gate`, `prs` and merge
   records, red-main reports with `ci_log`, post-merge checklists, lane merge notices, triggers,
-  decisions, asks and goals, briefs, search and spend caps.
+  decisions, asks and goals, briefs, search, spend caps and
+  [help when the listen port is busy](docs/running.md#choose-a-local-listen-port).
 - **Added since the first releases:**
   [one worker token for many lane sessions](docs/running.md#share-one-worker-token-between-lane-sessions),
   [tokens limited to one directory](docs/running.md#limit-a-token-to-one-directory), a
