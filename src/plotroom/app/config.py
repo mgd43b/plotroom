@@ -37,6 +37,7 @@ from plotroom.core.merge_gate import (
     RECONCILE_EVERY,
     GatePolicy,
 )
+from plotroom.core.pickup import PickupPolicy
 from plotroom.core.roles import role_family
 from plotroom.core.routing import validate_route_label
 from plotroom.core.run_reports import validate_identity
@@ -172,6 +173,7 @@ class Config:
     lane_idle_minutes: int = 15
     action_attempts: int = 3
     wait_cap: int = 240
+    pickup: Mapping[str, PickupPolicy] = field(default_factory=lambda: {})
     watchers: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: {})
     switchboards: Mapping[str, SwitchboardConfig] = field(default_factory=lambda: {})
     session_readers: Mapping[str, SessionReaderConfig] = field(default_factory=lambda: {})
@@ -286,6 +288,7 @@ def load_config(
         workers=workers,
         shared_workers=shared_workers,
         ticket_trees=_ticket_trees(projects, raw.get("projects"), base),
+        pickup=_pickup(projects, raw.get("projects")),
         watchers=_watchers(projects, raw.get("projects"), drain_sessions),
         switchboards=switchboards,
         session_readers=_session_readers(projects, raw.get("projects"), base, worker_sessions),
@@ -1024,6 +1027,45 @@ def _merge_gate_policy(
         )
     except OverflowError:
         raise ConfigError(f"{label}.poll_seconds is too large for the merge gate") from None
+
+
+def _pickup(projects: tuple[str, ...], table: Any) -> dict[str, PickupPolicy]:
+    entries = cast("dict[str, dict[str, Any]]", table if isinstance(table, dict) else {})
+    policies: dict[str, PickupPolicy] = {}
+    for project in projects:
+        raw = entries.get(project, {}).get("pickup")
+        if raw is None:
+            continue
+        label = f"projects.{project}.pickup"
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{label} must be a table")
+        settings = cast("dict[str, Any]", raw)
+        if set(settings) - {"deadline_seconds", "retry_seconds", "retries", "heartbeat_seconds"}:
+            raise ConfigError(f"{label} has unknown settings")
+        values: dict[str, int] = {}
+        for key, default in (
+            ("deadline_seconds", None),
+            ("retry_seconds", 60),
+            ("retries", 2),
+            ("heartbeat_seconds", None),
+        ):
+            if key == "heartbeat_seconds" and key not in settings:
+                continue
+            value = _integer(
+                f"{label}.{key}", settings.get(key, default), minimum=0 if key == "retries" else 1
+            )
+            if value > (100 if key == "retries" else 31_536_000):
+                raise ConfigError(f"{label}.{key} is too large")
+            values[key] = value
+        policies[project] = PickupPolicy(
+            timedelta(seconds=values["deadline_seconds"]),
+            values["retries"],
+            timedelta(seconds=values["retry_seconds"]),
+            timedelta(seconds=values["heartbeat_seconds"])
+            if "heartbeat_seconds" in values
+            else None,
+        )
+    return policies
 
 
 def _watchers(

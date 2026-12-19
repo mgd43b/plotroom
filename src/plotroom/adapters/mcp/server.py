@@ -278,6 +278,7 @@ def build_app(
     authenticate: Authenticate,
     backup: Backup | None = None,
     bridge_enabled: bool = False,
+    pickup_enabled: bool = False,
     trains_enabled: bool = False,
     work_item_sources: Mapping[str, WorkItemSource] | None = None,
     unavailable: str | None = None,
@@ -441,6 +442,43 @@ def build_app(
             return ok({"brief": text})
         except LedgerError as exc:
             return err(exc.code, exc.message)
+
+    if pickup_enabled:
+
+        @server.tool()
+        async def urgent_send(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            lane: str,
+            text: str,
+            request_id: str,
+            item: str | None = None,
+        ) -> dict[str, Any]:
+            """Orchestrator only. Send urgent work with a pickup deadline and stable message ID."""
+            args = {"lane": lane, "text": text}
+            if item is not None:
+                args["item"] = item
+            return await execute_command(ctx, "urgent_send", request_id, args)
+
+        @server.tool()
+        async def pickup(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request], lane: str, message: str, request_id: str
+        ) -> dict[str, Any]:
+            """Confirm worker pickup of one urgent message for its original lane."""
+            return await execute_command(
+                ctx, "pickup", request_id, {"lane": lane, "message": message}
+            )
+
+        @server.tool()
+        async def worker_status(  # pyright: ignore[reportUnusedFunction]
+            ctx: Context[Any, Request],
+            lane: str,
+            status: Literal["crash", "safety_stop", "recovered"],
+            request_id: str,
+        ) -> dict[str, Any]:
+            """Report an observed worker stop or recovery as the owner or orchestrator."""
+            return await execute_command(
+                ctx, "worker_status", request_id, {"lane": lane, "status": status}
+            )
 
     if trains_enabled:
 

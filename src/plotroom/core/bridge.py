@@ -11,6 +11,7 @@ from plotroom.core.events import LedgerError, NewEvent, format_time
 from plotroom.core.intake import append_inbound
 from plotroom.core.lanes import infer_lane
 from plotroom.core.outbox import LEASE_DURATION
+from plotroom.core.pickup import URGENT_PREFIX, charge_delivery
 from plotroom.core.trigger_actions import DeliveryRoute
 
 if TYPE_CHECKING:
@@ -62,7 +63,11 @@ async def lease_bridge(
     workers = tuple(routes)
     now = uow.now()
     while (action := await uow.bridge_action(workers, format_time(now))) is not None:
-        if action.attempts >= action_attempts:
+        if action.key.startswith(URGENT_PREFIX):
+            if not await charge_delivery(uow, action.key):
+                await uow.update_action(replace(action, state="done"))
+                continue
+        elif action.attempts >= action_attempts:
             await finish_action(uow, action, "failed")
             continue
         if action.kind == SWITCHBOARD_SEND:

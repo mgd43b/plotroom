@@ -68,7 +68,14 @@ from plotroom.ports.search import (
     SearchBackfill,
     SearchRecord,
 )
-from plotroom.ports.store import ClaimWriter, ConflictWriter, TrainWriter, Transaction
+from plotroom.ports.store import (
+    ClaimWriter,
+    ConflictWriter,
+    PickupStore,
+    PickupWriter,
+    TrainWriter,
+    Transaction,
+)
 from plotroom.ports.work_items import WorkItem
 
 if TYPE_CHECKING:
@@ -78,6 +85,7 @@ if TYPE_CHECKING:
     from plotroom.core.human_queue import Decision
     from plotroom.core.log_retention import KeptLog
     from plotroom.core.outbox import OutboxLease, OutboxMessage
+    from plotroom.core.pickup import PickupSettings
     from plotroom.core.trains import TrainStore
     from plotroom.core.triggers import Trigger
 
@@ -129,10 +137,12 @@ class UnitOfWork:
         search: Search | None = None,
         conflict_repository: str | None = None,
         train_repository: str | None = None,
+        pickup: PickupSettings | None = None,
         claim_policy: ClaimPolicy | None = None,
         activity_repository: str | None = None,
     ) -> None:
         self._tx = tx
+        self.pickup = pickup
         self.claim_policy = claim_policy
         self.activity_repository = activity_repository
         self.claim_reads: dict[str, BranchObservation] | None = None
@@ -162,6 +172,16 @@ class UnitOfWork:
         self._tick = False
         self._quiet_items = False
         self._quiet_last: dict[str, Item] = {}
+
+    @property
+    def supports_pickup(self) -> bool:
+        return isinstance(self._tx, PickupWriter)
+
+    @property
+    def pickups(self) -> PickupStore:
+        if not isinstance(self._tx, PickupWriter):
+            raise TypeError("configured store cannot record pickups")
+        return self._tx.pickups
 
     @property
     def trains(self) -> TrainStore:
@@ -592,6 +612,21 @@ class UnitOfWork:
             self._conflicts_changed = old is None or _lane_routing(old) != _lane_routing(lane)
         self.activity_changed = True
         await self._tx.save_lane(lane)
+        if lane.state == "archived" or (self.pickup and not lane.work_items):
+            from plotroom.core.pickup_stops import WORKER_STOPPED
+
+            if self.pickup:
+                await self.pickups.remove_monitor(lane.id)
+                if lane.state == "archived" and lane.worker not in self.pickup.shared_workers:
+                    remaining = await self.worker_lanes(lane.worker)
+                    if len(remaining) == 1:
+                        await self.pickups.resume(
+                            remaining[0].id, self.now(), self.pickup.policy.retries
+                        )
+            if WORKER_STOPPED.name in self._items:
+                stop = await self.active_item(WORKER_STOPPED.name, lane.id)
+                if stop and (lane.state == "archived" or stop.context["reason"] == "heartbeat_gap"):
+                    await self.clear_item(WORKER_STOPPED.name, lane.id)
         self.all_merge_pulls = True
 
     async def _settlements(self, lane: str) -> dict[int | str, dict[str, str]]:

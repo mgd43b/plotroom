@@ -32,6 +32,7 @@ a kind it does not know is refused with the list of item kinds. The item kinds a
 `merge_ready`, `merge_refusal`, `outside_gate_merge`, `pr_claim_overlap`, `remerge_now`, `route_missing`,
 `textual_conflict`,
 `ticket_tree_move`, `train_failure_review`, `trigger_notification` and `watcher_not_running`.
+[Pickup tracking](#track-urgent-pickup) adds `missed_pickup` and `worker_stopped`.
 `wait` blocks until something you can see changes. `snapshot` summarizes the board or reads one lane in full,
 so a fresh chat picks up where the last one stopped.
 *Also: `lane_update`, `release`, `claims`, `overlaps`, `ack`, `ack_kind` (orchestrator only,
@@ -283,6 +284,49 @@ Every token is bound to one project and one role: `orchestrator`, `observer`, `c
 the caller's role, and anything not allowed is refused with `forbidden`. The observer can call
 `snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
 `merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.
+
+## Track urgent pickup
+
+Add this optional table to one project. The deadline is required. The retry settings shown
+are the defaults. Omit `heartbeat_seconds` to skip automatic gap detection.
+
+```toml
+[projects.example.pickup]
+deadline_seconds = 300
+retries = 2
+retry_seconds = 60
+heartbeat_seconds = 900
+```
+
+1. The orchestrator calls `urgent_send(lane, text, request_id, item)`. Omit `item` to address
+   the lane's whole assignment. Save the returned `message` ID, `lane` and UTC `deadline`.
+   Use the same request ID and arguments to recover a lost response.
+2. The addressed worker calls `pickup(lane, message, request_id)` before the deadline. Only
+   that worker's authenticated role can confirm. A shared session also needs an unambiguous
+   [lane binding](running.md#share-one-worker-token-between-lane-sessions). Checkout information
+   only narrows the role's access. Relay receipts, `outbox_done` and `ack` never confirm pickup.
+3. Check `next(kind="missed_pickup")` on the first tick at or after the deadline, even if
+   delivery is pending. Pickup at or after the deadline records the same miss immediately,
+   updates the original item and cancels queued retries. Acknowledging the item keeps it
+   handled. Review the reassignment proposal against the current owner before acting.
+   Plotroom never moves work or releases claims on timeout.
+
+Delivery uses the [existing routes](lane-merge-notices.md#urgent-delivery). After the initial
+attempt, retries begin at the deadline and follow the configured interval on ticks. Set
+`retries` from 0 to 100. Active leases can delay delivery. The receiving session must
+deduplicate the action key. Work already handed to a sender cannot be recalled.
+
+With a heartbeat window, each open lane with work items gets a watch. The worker reports
+`lane_update(lane, waiting_on, request_id, item)` for an assigned item. This works without
+quiet claim review. An overdue heartbeat raises `worker_stopped` even while a watcher is
+waiting. A fresh heartbeat clears a gap. The owner or orchestrator can call
+`worker_status(lane, status, request_id)` with `crash` or `safety_stop` for an immediate
+alert, and `recovered` to end that episode. A safety stop suspends urgent delivery.
+Plotroom never restarts the job.
+
+**Migration.** Startup backs up a ledger at 0035 before applying 0036. The new tables
+store urgent pickup state and monitor baselines. Earlier sends keep their original behavior
+and have no deadline. Leave the table out to keep ordinary sends and watchers unchanged.
 
 ## Gate a stacked train
 

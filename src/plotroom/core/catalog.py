@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 from plotroom.core.actions import ACTION_FIELDS, FAILED_ACTION
@@ -99,6 +99,15 @@ from plotroom.core.merge_flakes import (
 from plotroom.core.next_items import ItemKind, ack, ack_kind, owns_ack
 from plotroom.core.operator_goals import set_goal
 from plotroom.core.outbox import complete_outbox, lease_outbox
+from plotroom.core.pickup import (
+    MISSED_PICKUP,
+    PickupPolicy,
+    PickupSettings,
+    acknowledge,
+    owns_worker_lane,
+    prepare_urgent,
+)
+from plotroom.core.pickup_stops import WORKER_STOPPED, worker_status
 from plotroom.core.reports import DEPLOY_ARGS, DEPLOY_FIELDS, DEPLOY_STATUS, deploy_report
 from plotroom.core.roles import WriterRule, WriterRules
 from plotroom.core.routing import ACTION_KIND, MISSING_ROUTE, route, route_request
@@ -131,6 +140,7 @@ class Catalog:
     workers: frozenset[str] = frozenset()
     shared_workers: frozenset[str] = frozenset()  # one token, many sessions: scoped by branch
     read_roles: Mapping[str, frozenset[str]] = field(default_factory=lambda: {})
+    pickup: PickupSettings | None = None
     delivery_routes: Mapping[str, DeliveryRoute] = field(default_factory=lambda: {})
 
     def register_item(self, kind: ItemKind) -> None:
@@ -346,6 +356,9 @@ def build_catalog(
         ),
         rules=orchestrator,
     )
+    # Historical alerts remain readable and acknowledgeable after the policy is removed.
+    catalog.register_item(MISSED_PICKUP)
+    catalog.register_item(WORKER_STOPPED)
     owner = (*orchestrator, WriterRule("worker", owns_lane))
     events.register(EventKind(DEPLOY_STATUS, DEPLOY_FIELDS, frozenset({"system"})))
     catalog.commands.register(
@@ -553,6 +566,34 @@ def build_catalog(
         Command("outbox_done", (FieldSpec("act_id", "str"),), complete_outbox), rules=drain
     )
     return catalog
+
+
+def register_pickup(catalog: Catalog, pickup_policy: PickupPolicy, board: str | None) -> Catalog:
+    shared_workers = catalog.shared_workers
+    settings = PickupSettings(pickup_policy, catalog.delivery_routes, shared_workers, board)
+    lane = FieldSpec("lane", "str")
+    orchestrator = (WriterRule("orchestrator"),)
+    worker = WriterRule("worker", partial(owns_worker_lane, shared_workers=shared_workers))
+    catalog.commands.register(
+        Command(
+            "urgent_send",
+            (lane, FieldSpec("text", "str"), FieldSpec("item", "str", required=False)),
+            partial(prepare_urgent, policy=pickup_policy),
+            lane_scoped=True,
+        ),
+        rules=orchestrator,
+    )
+    catalog.commands.register(
+        Command("pickup", (lane, FieldSpec("message", "str")), acknowledge, lane_scoped=True),
+        rules=(worker,),
+    )
+    catalog.commands.register(
+        Command(
+            "worker_status", (lane, FieldSpec("status", "str")), worker_status, lane_scoped=True
+        ),
+        rules=(*orchestrator, worker),
+    )
+    return replace(catalog, pickup=settings)
 
 
 def register_bridge(
