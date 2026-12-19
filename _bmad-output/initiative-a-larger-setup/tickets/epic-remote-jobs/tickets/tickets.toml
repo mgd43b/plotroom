@@ -9,3 +9,15 @@ after = ["100.89", "100.90"]
 hitl = false
 risk = "high"
 refine = true
+
+[[entry]]
+id = 108
+type = "bug"
+title = "Preserve outstanding worker dispatches when tracking is disabled"
+description = "Extend story 96 to outstanding starts and cancellations when the last target is removed."
+verify = "Remove and restore the last target on a worker double, try both archive paths and count reconciled actions and results."
+covers = ["R1"]
+after = []
+hitl = false
+risk = "high"
+refine = true
