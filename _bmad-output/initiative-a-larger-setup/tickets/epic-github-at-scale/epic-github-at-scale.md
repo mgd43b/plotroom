@@ -1,7 +1,8 @@
 ---
 tracker_id: "505"
 remote: "https://github.com/mgd43b/plotroom/issues/505"
-tracker_status: backlog
+tracker_status: done
+status: done
 type: epic
 title: "GitHub reads for a larger setup"
 parent: initiative-a-larger-setup

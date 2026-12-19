@@ -1,7 +1,8 @@
 ---
 tracker_id: "511"
 remote: "https://github.com/mgd43b/plotroom/issues/511"
-tracker_status: backlog
+tracker_status: done
+status: done
 type: epic
 title: "External decision log references"
 parent: initiative-a-larger-setup

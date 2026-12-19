@@ -1,7 +1,8 @@
 ---
 tracker_id: "507"
 remote: "https://github.com/mgd43b/plotroom/issues/507"
-tracker_status: backlog
+tracker_status: done
+status: done
 type: epic
 title: "Lane activity and pickup"
 parent: initiative-a-larger-setup
