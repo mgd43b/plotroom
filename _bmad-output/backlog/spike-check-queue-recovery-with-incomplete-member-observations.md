@@ -10,7 +10,8 @@ hitl: false
 risk: medium
 tracker_id: "541"
 remote: "https://github.com/mgd43b/plotroom/issues/541"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Check queue recovery with incomplete member observations
@@ -59,3 +60,32 @@ Keep landing fixture-only. Change queue behavior only if a supported path reache
 ## Notes
 
 - Risk: medium. Treating missing evidence as closure can silently drop a waiting PR.
+
+### Finding on 2026-12-19
+
+No supported read, upgrade or recovery path studied can persist an incomplete pull for
+a member already admitted to a train. Keep the current unwind rule. Reproduce with
+`uv run --frozen python -m pytest -q tests/test_train_recovery.py`.
+
+Admission in `TrainQueue.submit` requires a complete open pull at the pinned head.
+List and on-demand reads both parse the required head fields before calling
+`core/github.py::_project_pull`, which writes a complete row. Merge enrichment updates
+only a complete merged pull and preserves its completeness. Walk recovery clears progress
+markers without deleting pulls. Incomplete file and CI data use separate resource rows.
+
+| Case for admitted PR 3 | Evidence before unwind | Waiting PRs after failure and replay |
+|---|---|---|
+| Normal list read | New timestamp, complete and open | 1, 3, 4 |
+| Omitted from list | Original row unchanged | 1, 3, 4 |
+| Malformed head on page two | Poll fails after page one commits PR 9. PR 3 survives restart unchanged | 1, 3, 4 |
+| Files endpoint returns 503 | File resource incomplete, original pull unchanged | 1, 3, 4 |
+| Upgrade from 0035 | Populated stack and original pull survive migration | 1, 3, 4 |
+| Confirmed closure | Complete and closed, child invalidated before parent failure | 1, 4 |
+| Direct writer injection | Incomplete and open | 1, 4 even after restoring the complete open row |
+
+Revision 0010 defaults existing pulls to complete. Revision 0035 creates empty train
+tables, so earlier ledgers have no admitted members. Revisions 0036 through 0039 do
+not rewrite pull completeness. The injection bypasses the reader with a direct
+`save_pull_request` call. Unwind records that member as closed and restoring the row
+cannot change the recorded disposition. Each case preserves the independent train and
+delivers one keyed hold for PR 2 across a second restart and repeated result.

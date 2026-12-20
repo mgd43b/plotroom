@@ -38,9 +38,10 @@ from plotroom.core.merge_gate import (
     evaluate_gate,
     load_gate_snapshot,
 )
-from plotroom.core.outbox import OutboxMessage
+from plotroom.core.outbox import OutboxMessage, reconcile_staged_holds
 from plotroom.core.pickup import URGENT_PREFIX, charge_delivery, current_delivery, sweep_pickups
 from plotroom.core.pickup_stops import monitor_lanes
+from plotroom.core.train_holds import HOLD_PREFIX, allow_hold, available_locally
 from plotroom.core.trigger_actions import (
     MARK,
     NOTIFY,
@@ -157,6 +158,7 @@ class ProjectRuntime:
                 await uow.replace_work_items(items)
             await record_budget_observations(uow, readings)
             await uow.retire_stale_outbox()
+            await reconcile_staged_holds(uow)
             if uow.jobs:
                 await uow.jobs.poll()
             if uow.pickup:
@@ -247,7 +249,8 @@ class ProjectRuntime:
             await self._dispatch_urgent(action)
             return True
         pinned = action.kind in (BRANCH_UPDATE, CONTROLLER_MERGE)
-        if action.attempts >= self.action_attempts and not pinned:
+        hold = action.key.startswith(HOLD_PREFIX)
+        if action.attempts >= self.action_attempts and not pinned and not hold:
             await self.ledger.run("system", lambda uow: finish_action(uow, action, "failed"))
             return True
         failed = False
@@ -265,7 +268,15 @@ class ProjectRuntime:
             failed = True
 
         async def commit_attempt(uow: UnitOfWork) -> None:
+            # Registration may have ended in a referral or another sender's lease.
+            if hold and await uow.trains.hold_action(action.key) != action:
+                return
             completed = await record_attempt(uow, action)
+            if hold and failed:
+                route = self.delivery_routes.get(action.payload["worker"])
+                board = uow.hold_routing.board if uow.hold_routing else None
+                if not await allow_hold(uow, completed, route, board):
+                    return
             if not failed:
                 await finish_action(uow, completed, "done")
             # A fixture response may have been lost on the last allowed attempt.
@@ -511,6 +522,51 @@ class ProjectRuntime:
 
         await self.ledger.run("system", dispatch)
 
+    async def _dispatch_hold(self, action: Action) -> bool:
+        worker = action.payload["worker"]
+        route = self.delivery_routes.get(worker)
+
+        async def prepare(uow: UnitOfWork) -> bool:
+            if (
+                not available_locally(action, uow)
+                or await uow.trains.hold_action(action.key) != action
+            ):
+                raise _SendRouteDeferred
+            board = uow.hold_routing.board if uow.hold_routing else None
+            if not await allow_hold(uow, action, route, board):
+                return False
+            if action.attempts >= self.action_attempts:
+                await finish_action(uow, action, "failed")
+                return False
+            assert route
+            if route.channel == "switchboard":
+                return True
+            await uow.insert_outbox(
+                OutboxMessage(
+                    action.key,
+                    worker,
+                    route.destination,
+                    action.payload["text"],
+                    await uow.allocate_seq(),
+                )
+            )
+            await finish_action(uow, await record_attempt(uow, action), "done")
+            return False
+
+        if not await self.ledger.run("system", prepare):
+            return True
+        assert route
+        payload = {
+            "worker": worker,
+            "lane": action.payload["lane"],
+            "to": route.destination,
+            "body": action.payload["text"],
+        }
+        await self.handlers[SWITCHBOARD_SEND](
+            replace(action, kind=SWITCHBOARD_SEND, payload=payload)
+        )
+        return False
+
     async def _dispatch(self, action: Action) -> bool:
         """Dispatch the effect. Local effects record their attempt in the same commit."""
         if action.kind == BRANCH_UPDATE:
@@ -520,6 +576,8 @@ class ProjectRuntime:
             await self._dispatch_fixture_merge(action)
             return True
         if action.kind == SEND:
+            if action.key.startswith(HOLD_PREFIX):
+                return await self._dispatch_hold(action)
             worker = action.payload["worker"]
             pinned_lane = (
                 action.payload["lane"] if action.key.startswith(f"{BUDGET_ITEM.name}:") else None

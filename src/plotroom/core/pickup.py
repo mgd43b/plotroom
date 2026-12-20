@@ -18,6 +18,7 @@ from plotroom.core.lanes import lane_finished, owns_lane
 from plotroom.core.next_items import ItemKind
 from plotroom.core.pickup_stops import WORKER_STOPPED
 from plotroom.core.roles import OwnershipView
+from plotroom.core.train_holds import HOLD_PREFIX, allow_hold_lease
 from plotroom.core.trigger_actions import SEND, DeliveryRoute
 
 if TYPE_CHECKING:
@@ -287,17 +288,28 @@ async def current_delivery(uow: UnitOfWork, key: str) -> bool:
     )
 
 
-async def replay_lease(uow: UnitOfWork, result: dict[str, Any]) -> dict[str, Any]:
+async def replay_lease(
+    uow: UnitOfWork, result: dict[str, Any], *, requested_board: str | None
+) -> dict[str, Any]:
     """Do not turn an old receipt into fresh delivery authority or extend its lease."""
     lease = result.get("lease")
-    if not lease or not lease["action_key"].startswith(URGENT_PREFIX):
+    if not lease or not lease["action_key"].startswith((URGENT_PREFIX, HOLD_PREFIX)):
         return result
     key = lease["action_key"]
-    if not await current_delivery(uow, key):
+    if key.startswith(URGENT_PREFIX) and not await current_delivery(uow, key):
         return {"lease": None}
     now = uow.now()
     if not await uow.pickups.live_lease(key, lease["act_id"], now):
         return {"lease": None}
+    if key.startswith(HOLD_PREFIX):
+        if not await allow_hold_lease(uow, lease, now):
+            return {"lease": None}
+        # A retry with changed arguments must not take a live grant to another board.
+        if "to" in lease and (not uow.hold_routing or requested_board != uow.hold_routing.board):
+            return {"lease": None}
+        now = uow.now()
+        if lease["expires_at"] <= format_time(now):
+            return {"lease": None}
     if "lease_seconds" in lease:
         remaining = (datetime.fromisoformat(lease["expires_at"]) - now).total_seconds()
         return {"lease": {**lease, "lease_seconds": min(remaining, lease["lease_seconds"])}}

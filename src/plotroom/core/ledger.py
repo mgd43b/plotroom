@@ -77,6 +77,7 @@ from plotroom.core.merge_gate import (
 )
 from plotroom.core.next_items import Item
 from plotroom.core.operator_goals import report_goals, validate_goal_name
+from plotroom.core.outbox import reconcile_staged_holds
 from plotroom.core.pickup import enqueue_urgent, owns_worker_lane, replay_lease
 from plotroom.core.pickup_stops import WORKER_STOPPED, LaneMonitor, monitor_lanes
 from plotroom.core.pulls import PULL_READERS, PULL_STATES, PullListing
@@ -85,6 +86,7 @@ from plotroom.core.roles import OBSERVER, OwnershipView, board_read_role, role_f
 from plotroom.core.run_reports import validate_identity
 from plotroom.core.search import SemanticSearch
 from plotroom.core.search_sources import PRIVATE_KINDS, SEARCH_KINDS
+from plotroom.core.train_holds import HoldRouting
 from plotroom.core.trains import (
     FixtureTrainQueue,
     Train,
@@ -164,6 +166,7 @@ class Ledger:
         session_workers: Mapping[str, str] | None = None,
         drain_enabled: bool = False,
         bridge_workers: tuple[str, ...] | None = None,
+        relay_board: str | None = None,
         brief_settings: BriefSettings | None = None,
         live_merge_controller: bool = False,
         merge_clerk: Callable[[], Awaitable[bool]] | None = None,
@@ -191,6 +194,9 @@ class Ledger:
         self.watchers = Watchers(watcher_roles)
         self._wait_cap = wait_cap
         self._bridge_workers = bridge_workers
+        self._hold_routing = HoldRouting(
+            catalog.delivery_routes, catalog.shared_workers, relay_board, drain_enabled
+        )
         self.github_repository = github_repository
         self.claim_policy = claim_policy
         self.claim_branches: set[str] = set()
@@ -563,6 +569,7 @@ class Ledger:
             elif RELEASE_PROPOSAL.name in self._catalog.items:
                 for subject in await uow.active_item_subjects(RELEASE_PROPOSAL.name):
                     await uow.clear_item(RELEASE_PROPOSAL.name, subject)
+            await reconcile_staged_holds(uow)
             if self.train_limits and self.github_repository:
                 uow.trains_changed = True
                 # Tracking may have been disabled during the previous session.
@@ -571,7 +578,11 @@ class Ledger:
                     if await uow.trains.tracked(self.github_repository, offer.context["number"]):
                         await uow.clear_item(MERGE_READY, offer.subject_ref)
             if self._conflicts:
-                if not self.train_limits:
+                if self.train_limits:
+                    # Heads and the tip can move with the mirror off, even if the
+                    # train feed is identical. Reconcile after publishing that feed.
+                    uow.invalidate_conflicts()
+                else:
                     await set_candidate(uow, self._conflicts.repo, None)
             else:
                 for subject in await uow.active_item_subjects(WARNING):
@@ -949,6 +960,7 @@ class Ledger:
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
                 job_settings=self._job_settings,
                 pickup=self._catalog.pickup,
+                hold_routing=self._hold_routing,
                 claim_policy=self.claim_policy,
                 activity_repository=self.github_repository,
                 train_repository=self.github_repository if self.train_limits else None,
@@ -1086,6 +1098,7 @@ class Ledger:
                 conflict_repository=self._conflicts.repo if self._conflicts else None,
                 job_settings=self._job_settings,
                 pickup=self._catalog.pickup,
+                hold_routing=self._hold_routing,
                 claim_policy=self.claim_policy,
                 activity_repository=self.github_repository,
                 train_repository=self.github_repository if self.train_limits else None,
@@ -1155,8 +1168,22 @@ class Ledger:
                 if command in ("remote_job_start", "remote_job_dispatch_cancel"):
                     # A lost response requires worker reconciliation, never a second grant.
                     return CommandResult({"dispatch": None}, True)
+                if command == "lane_start":
+                    # Replay the assignment, but advice describes the current pins.
+                    assignment = dict(receipt["result"])
+                    assignment.pop("textual_conflicts", None)
+                    if self._conflicts and (
+                        warning := await uow.active_item(WARNING, f"lane:{target['lane']}")
+                    ):
+                        assignment["textual_conflicts"] = warning.context["comparisons"]
+                    return CommandResult(assignment, True)
                 if command in ("bridge_lease", "outbox_lease"):
-                    return CommandResult(await replay_lease(uow, receipt["result"]), True)
+                    replay = await replay_lease(
+                        uow,
+                        receipt["result"],
+                        requested_board=snapshot.get("board") if snapshot else None,
+                    )
+                    return CommandResult(replay, True)
                 return CommandResult(receipt["result"], True)
             if check_only:
                 return None

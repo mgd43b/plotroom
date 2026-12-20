@@ -92,6 +92,7 @@ if TYPE_CHECKING:
     from plotroom.core.log_retention import KeptLog
     from plotroom.core.outbox import OutboxLease, OutboxMessage
     from plotroom.core.pickup import PickupSettings
+    from plotroom.core.train_holds import HoldRouting
     from plotroom.core.trains import TrainStore
     from plotroom.core.triggers import Trigger
 
@@ -143,6 +144,7 @@ class UnitOfWork:
         search: Search | None = None,
         conflict_repository: str | None = None,
         train_repository: str | None = None,
+        hold_routing: HoldRouting | None = None,
         job_settings: tuple[str, frozenset[JobTarget]] | None = None,
         pickup: PickupSettings | None = None,
         claim_policy: ClaimPolicy | None = None,
@@ -168,6 +170,7 @@ class UnitOfWork:
         self.conflict_repository = conflict_repository
         self._conflicts_changed = False
         self.train_repository = train_repository
+        self.hold_routing = hold_routing
         self.trains_changed = False
         self._read_pulls: dict[int, PullRequest | None] = {}
         self._events = events
@@ -206,6 +209,10 @@ class UnitOfWork:
         if not isinstance(self._tx, PickupWriter):
             raise TypeError("configured store cannot record pickups")
         return self._tx.pickups
+
+    @property
+    def supports_trains(self) -> bool:
+        return isinstance(self._tx, TrainWriter)
 
     @property
     def trains(self) -> TrainStore:
@@ -298,7 +305,10 @@ class UnitOfWork:
         )
         if candidates != view.candidates:
             await self.conflicts.set_candidates(repository, candidates)
-            self._conflicts_changed = True
+            self.invalidate_conflicts()
+
+    def invalidate_conflicts(self) -> None:
+        self._conflicts_changed = True
 
     async def refresh_conflicts(self) -> None:
         if self.conflict_repository and self._conflicts_changed:
