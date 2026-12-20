@@ -8,19 +8,24 @@ from typing import Any
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from plotroom.adapters.store_sqlite.history_sql import seek
+from plotroom.core.history import HistoryWindow
 from plotroom.core.human_queue import Decision
 
 _INSERT_DECISION = text("""
     INSERT INTO decisions (id, who, exact_words, where_ref, governs, settles, created_at)
     VALUES (:id, :who, :exact_words, :where_ref, :governs, :settles, :created_at)
 """)
-_LIST_DECISIONS = text("""
+_FILTER = """
     SELECT * FROM decisions AS decision
-    WHERE :governs IS NULL OR EXISTS (
+    WHERE (decision.created_at, decision.id) > (:stamp, :id)
+      AND (decision.created_at, decision.id) <= (:end, :last)
+      AND (:governs IS NULL OR EXISTS (
         SELECT 1 FROM json_each(decision.governs) AS ticket WHERE ticket.value = :governs
-    )
-    ORDER BY decision.rowid
-""")
+    ))
+"""
+_LIST_DECISIONS = text(_FILTER + " ORDER BY decision.created_at, decision.id LIMIT :limit")
+_LEGACY_DECISIONS = text(_FILTER + " ORDER BY decision.rowid")
 
 
 async def insert_decision(connection: AsyncConnection, decision: Decision) -> None:
@@ -38,8 +43,13 @@ async def insert_decision(connection: AsyncConnection, decision: Decision) -> No
     )
 
 
-async def list_decisions(connection: AsyncConnection, governs: str | None) -> list[Decision]:
-    rows = await connection.execute(_LIST_DECISIONS, {"governs": governs})
+async def list_decisions(
+    connection: AsyncConnection, governs: str | None, window: HistoryWindow
+) -> list[Decision]:
+    rows = await connection.execute(
+        _LEGACY_DECISIONS if window.limit is None else _LIST_DECISIONS,
+        {"governs": governs, **seek(window)},
+    )
     return [decision_from_row(row) for row in rows]
 
 

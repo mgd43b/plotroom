@@ -285,6 +285,31 @@ the caller's role, and anything not allowed is refused with `forbidden`. The obs
 `snapshot`, `next`, `wait`, `search`, `claims`, `overlaps`, `prs`, `pr_ci`, `ci_log`,
 `merge_gate` without SHA pins, `budget_status`, `decisions`, `asks`, `goal`, and `triggers`.
 
+## Page through decisions and asks
+
+With `decision_log` configured, `decisions` and `asks` return up to 50 records by default.
+Without it, calls that omit paging arguments keep the original complete lists and ordering.
+In either setup, set `limit` to an integer from 1 through 50 to request a page. Pages
+interleave copies and references by ascending creation time, then by local ID.
+When a reply includes `next_after`, pass it unchanged as `after` with the same tool and
+filter. The cursor advances past the last examined pair, even across timestamp ties.
+Stop when the reply omits `next_after`.
+
+`decisions(governs="owner/repo#42", limit=10)` returns only full decisions governing that
+exact ticket. `asks(stale_only=true)` includes open and snoozed stale reminders and excludes
+settled asks. A filtered page examines at most 50 candidates, so a sparse filter can
+return an empty page with a continuation. Each call reads current records. Start again
+from the first page to pick up changes behind the cursor.
+
+Without `decision_log`, each tick still checks all pending GitHub copies. With it enabled,
+each tick checks up to 50 pending copies per repository and up to 50 pending references.
+GitHub projection updates and copy writes can also
+advance the copy checks. A new reference gets checked immediately. Each round stops at
+the highest pending ID it started with, then wraps on the next pass. Progress commits
+with the reminders and survives restarts. For a steady backlog of 125 pending asks of one
+kind, a newly due reminder can take up to three passes to appear. New arrivals beyond
+the round's last ID join the next round. The GitHub projection still covers every pending issue.
+
 ## Link an external decision log
 
 Full copies are the default. To let the orchestrator record a pointer instead, set one
@@ -319,9 +344,10 @@ posting time and optionless asks only with a zero count. Without a comment, `ask
 `ask_orphaned` are unavailable. Removing the setting disables new references and pauses their
 age checks. Existing records remain readable.
 
-**Ledger upgrade.** On startup Plotroom backs up an existing ledger before applying revision
-`0039` after `0038`. The new table starts empty. Existing copies, citations and pending asks
-stay in place. No setting is required to keep using full copies.
+**Ledger upgrade.** On startup Plotroom backs up an existing ledger before upgrading it.
+Revision `0039` adds the empty reference table. Revision `0040` adds only indexes for history
+pages and pending copies. Existing copies, citations, references and pending asks stay in
+place. No setting is required to keep using full copies.
 
 ## Track work-item evidence
 
@@ -578,3 +604,11 @@ The journal keys are `start:<job_id>` and `cancel:<job_id>:<cancel_id>`. Knowing
 alone never authorizes execution. Pass `cancel_id` to `remote_job_status` for the current
 outcome. Reconcile dispatched jobs and cancellation outcomes before archiving the lane.
 The orchestrator can still read completed results after archival.
+
+Removing the last target disables job tools and polling. Both `lane_archive` and
+`lane_archive_settle` still refuse while a dispatched start or cancellation needs
+reconciliation, even if the job finished before the cancellation outcome arrived.
+Restore the original host alias, job name and root in the same project and restart
+Plotroom. A different root cannot receive the report. Have the assigned worker check
+its inbox and journal, then report the original result or cancellation outcome without
+repeating the action. Retry the archive after reconciliation.

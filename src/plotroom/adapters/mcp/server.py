@@ -7,14 +7,23 @@ import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import unquote
 
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types import CallToolResult, InputRequiredResult, TextContent
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PlainValidator,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    TypeAdapter,
+)
 from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.requests import Request
@@ -71,6 +80,17 @@ _OBSERVER_TOOLS = frozenset(
 
 type Authenticate = Callable[[str], Awaitable[Identity | None]]
 type Backup = Callable[[str], Awaitable[str]]
+
+
+# The SDK JSON-decodes strings on union fields before validation. Keep literal
+# tickets and cursors (including "null") intact while accepting JSON null.
+if TYPE_CHECKING:
+    HistoryText = str | None
+else:
+    HistoryText = Annotated[
+        str,
+        PlainValidator(TypeAdapter(str | None).validate_python, json_schema_input_type=str | None),
+    ]
 
 
 class MemberInput(BaseModel):
@@ -1406,15 +1426,24 @@ def build_app(
 
     @server.tool()
     async def decisions(  # pyright: ignore[reportUnusedFunction]
-        ctx: Context[Any, Request], governs: str | None = None
+        ctx: Context[Any, Request],
+        governs: HistoryText = None,
+        limit: StrictInt | None = None,
+        after: HistoryText = None,
     ) -> dict[str, Any]:
-        """List recorded decisions, optionally filtered by one exact governed ticket reference."""
+        """List decisions, optionally filtered by exact ticket.
+
+        Use limit (1 to 50) to page by creation time. With a decision log this defaults to 50.
+        Pass next_after as after with the same filter, even after an empty page.
+        """
         try:
             caller = board_access(ctx)
             if caller.ledger is None:
                 raise LedgerError("unavailable", "the project ledger is unavailable")
             return ok(
-                {"decisions": await caller.ledger.list_decisions(caller.identity.role, governs)}
+                await caller.ledger.decision_page(
+                    caller.identity.role, governs, limit=limit, after=after
+                )
             )
         except LedgerError as exc:
             return err(exc.code, exc.message)
@@ -1506,14 +1535,25 @@ def build_app(
 
     @server.tool()
     async def asks(  # pyright: ignore[reportUnusedFunction]
-        ctx: Context[Any, Request], stale_only: bool = False
+        ctx: Context[Any, Request],
+        stale_only: bool = False,
+        limit: StrictInt | None = None,
+        after: HistoryText = None,
     ) -> dict[str, Any]:
-        """List recorded asks, optionally limiting results to active stale conditions."""
+        """List asks, optionally only active stale asks.
+
+        Use limit (1 to 50) to page by creation time. With a decision log this defaults to 50.
+        Pass next_after as after with the same filter, even after an empty page.
+        """
         try:
             caller = board_access(ctx)
             if caller.ledger is None:
                 raise LedgerError("unavailable", "the project ledger is unavailable")
-            return ok({"asks": await caller.ledger.list_asks(caller.identity.role, stale_only)})
+            return ok(
+                await caller.ledger.ask_page(
+                    caller.identity.role, stale_only, limit=limit, after=after
+                )
+            )
         except LedgerError as exc:
             return err(exc.code, exc.message)
 

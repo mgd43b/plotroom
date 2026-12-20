@@ -24,7 +24,7 @@ from plotroom.core.catalog import Catalog
 from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
 from plotroom.core.claims import OVERLAP_KINDS, Claim
 from plotroom.core.commands import Command, CommandError, CommandRegistry
-from plotroom.core.decision_log import DecisionLogRef, ReferenceKind
+from plotroom.core.decision_log import DecisionLogRef
 from plotroom.core.events import AppendResult, EventKind, EventRegistry, FieldSpec, NewEvent
 from plotroom.core.events import Event as StoredEvent
 from plotroom.core.github import (
@@ -60,6 +60,13 @@ from plotroom.core.goal_projection import (
     StoredGoal,
     project_goal_facts,
     verified_issue_projection,
+)
+from plotroom.core.history import (
+    FIRST_WINDOW,
+    HISTORY_LIMIT,
+    PENDING_LIMIT,
+    HistoryBatch,
+    HistoryWindow,
 )
 from plotroom.core.human_queue import Decision
 from plotroom.core.lane_binding import SessionCheckout
@@ -188,6 +195,7 @@ class _MemoryTransaction:
         self.decisions: list[Decision] = []
         self.asks: dict[str, Ask] = {}
         self.references: dict[str, DecisionLogRef] = {}
+        self.ask_positions: dict[str | None, tuple[str, str]] = {}
         self.goals: dict[str, StoredGoal] = {}
         self.lanes: dict[str, Lane] = {}
         self.budgets: dict[str, Budget] = {}
@@ -622,9 +630,24 @@ class _MemoryTransaction:
         self._live()
         self.references[ask_id] = replace(self.references[ask_id], settled_by=decision_id)
 
+    def _pending[T](self, repository: str | None, rows: dict[str, T]) -> list[T]:
+        after, until = self.ask_positions.get(repository, ("", max(rows, default="")))
+        ids = sorted(key for key in rows if after < key <= until)[:PENDING_LIMIT]
+        if not ids and after:
+            until = max(rows, default="")
+            ids = sorted(rows)[:PENDING_LIMIT]
+        if len(ids) == PENDING_LIMIT and ids[-1] < until:
+            self.ask_positions[repository] = ids[-1], until
+        else:
+            self.ask_positions.pop(repository, None)
+        return [rows[key] for key in ids]
+
     async def pending_reference_asks(self) -> list[DecisionLogRef]:
         self._live()
-        return [r for r in self.references.values() if r.kind == "ask" and r.settled_by is None]
+        return self._pending(
+            None,
+            {r.id: r for r in self.references.values() if r.kind == "ask" and r.settled_by is None},
+        )
 
     async def insert_decision(self, decision: Decision) -> None:
         self._live()
@@ -657,13 +680,22 @@ class _MemoryTransaction:
         self._live()
         self.asks[ask.ask_id] = ask
 
-    async def unsettled_asks(self, repository: str) -> list[Ask]:
+    async def unsettled_asks(self, repository: str, *, bounded: bool = True) -> list[Ask]:
         self._live()
-        return [
-            ask
-            for ask in self.asks.values()
-            if ask.repository == repository and ask.settled_by is None
-        ]
+        if not bounded:
+            return [
+                ask
+                for ask in self.asks.values()
+                if ask.repository == repository and ask.settled_by is None
+            ]
+        return self._pending(
+            repository,
+            {
+                ask.ask_id: ask
+                for ask in self.asks.values()
+                if ask.repository == repository and ask.settled_by is None
+            },
+        )
 
     async def ask_comment_histories(
         self, repository: str, issues: set[int]
@@ -851,6 +883,7 @@ class MemoryStore:
         self._decisions: list[Decision] = []
         self._asks: dict[str, Ask] = {}
         self._references: dict[str, DecisionLogRef] = {}
+        self._ask_positions: dict[str | None, tuple[str, str]] = {}
         self._goals: dict[str, StoredGoal] = {}
         self._lanes: dict[str, Lane] = {}
         self._budgets: dict[str, Budget] = {}
@@ -897,6 +930,7 @@ class MemoryStore:
         tx.decisions = copy.deepcopy(self._decisions)
         tx.asks = self._asks.copy()
         tx.references = self._references.copy()
+        tx.ask_positions = self._ask_positions.copy()
         tx.goals = self._goals.copy()
         tx.lanes = self._lanes.copy()
         tx.budgets = self._budgets.copy()
@@ -928,6 +962,7 @@ class MemoryStore:
             self._decisions = tx.decisions
             self._asks = tx.asks
             self._references = tx.references
+            self._ask_positions = tx.ask_positions
             self._goals = tx.goals
             self._lanes = tx.lanes
             self._budgets = tx.budgets
@@ -1156,26 +1191,44 @@ class MemoryStore:
         reader.freeze_reason = self._freeze_reason
         return await load_gate_snapshot(reader, repository, number)
 
-    async def list_references(
-        self, kind: ReferenceKind, stale_only: bool = False
-    ) -> list[DecisionLogRef]:
-        stale = {
-            i.subject_ref
-            for i in self._items.values()
-            if i.kind == ASK_STALE and i.state != "closed"
-        }
-        return [
-            r
-            for r in self._references.values()
-            if r.kind == kind and (not stale_only or r.id in stale)
-        ]
+    @staticmethod
+    def _history[T](
+        rows: list[tuple[str, str, T]],
+        window: HistoryWindow,
+        matches: Callable[[str, T], bool] | None,
+    ) -> HistoryBatch[T]:
+        through = None
+        if window.limit is not None:
+            rows = sorted(
+                (r for r in rows if r[:2] > (window.created_at, window.id)), key=lambda r: r[:2]
+            )
+            if matches and len(rows) > HISTORY_LIMIT:
+                rows = rows[:HISTORY_LIMIT]
+                through = rows[-1][:2]
+        selected = [row for _, key, row in rows if matches is None or matches(key, row)]
+        return HistoryBatch(selected[: window.limit + 1 if window.limit else None], through)
 
-    async def list_decisions(self, governs: str | None) -> list[Decision]:
-        return [
-            copy.deepcopy(decision)
-            for decision in self._decisions
-            if governs is None or governs in decision.governs
+    async def list_decisions(
+        self, governs: str | None, window: HistoryWindow = FIRST_WINDOW
+    ) -> HistoryBatch[Decision | DecisionLogRef]:
+        rows: list[tuple[str, str, Decision | DecisionLogRef]] = [
+            (d.created_at, d.decision_id, copy.deepcopy(d)) for d in self._decisions
         ]
+        if governs is not None:
+            return self._history(
+                rows, window, lambda _, d: isinstance(d, Decision) and governs in d.governs
+            )
+        rows.extend(
+            sorted(
+                (
+                    (r.created_at, r.id, r)
+                    for r in self._references.values()
+                    if r.kind == "decision"
+                ),
+                key=lambda r: r[:2],
+            )
+        )
+        return self._history(rows, window, None)
 
     async def pending_ask_issues(self, repository: str) -> set[int]:
         return {
@@ -1215,16 +1268,24 @@ class MemoryStore:
             decisions,
         )
 
-    async def list_asks(self, stale_only: bool) -> list[Ask]:
+    async def list_asks(
+        self, stale_only: bool, window: HistoryWindow = FIRST_WINDOW
+    ) -> HistoryBatch[Ask | DecisionLogRef]:
         stale = {
             item.subject_ref
             for item in self._items.values()
             if item.kind == ASK_STALE and item.state != "closed"
         }
-        return sorted(
-            (ask for ask in self._asks.values() if not stale_only or ask.ask_id in stale),
-            key=lambda ask: (ask.created_at, ask.ask_id),
+        rows: list[tuple[str, str, Ask | DecisionLogRef]] = sorted(
+            ((a.created_at, a.ask_id, a) for a in self._asks.values()), key=lambda r: r[:2]
         )
+        rows.extend(
+            sorted(
+                ((r.created_at, r.id, r) for r in self._references.values() if r.kind == "ask"),
+                key=lambda r: r[:2],
+            )
+        )
+        return self._history(rows, window, (lambda key, _: key in stale) if stale_only else None)
 
     async def pull_request(self, repository: str, number: int) -> PullRequest | None:
         return self._pulls.get((repository, number))

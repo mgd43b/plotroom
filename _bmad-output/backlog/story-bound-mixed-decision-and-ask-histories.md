@@ -10,7 +10,8 @@ hitl: false
 risk: medium
 tracker_id: "542"
 remote: "https://github.com/mgd43b/plotroom/issues/542"
-tracker_status: backlog
+tracker_status: review
+status: built
 ---
 
 # Bound mixed decision and ask histories

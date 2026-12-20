@@ -151,8 +151,9 @@ class UnitOfWork:
         activity_repository: str | None = None,
     ) -> None:
         self._tx = tx
+        self._job_project = job_settings[0] if job_settings else None
         self.jobs: RemoteJobs | None = None
-        if job_settings:
+        if job_settings and job_settings[1]:
             if not isinstance(tx, RemoteJobWriter):
                 raise TypeError("configured store cannot track remote jobs")
             self.jobs = RemoteJobs(self, tx.remote_jobs, *job_settings)
@@ -631,8 +632,8 @@ class UnitOfWork:
         await self.index_search_record(ask_record(ask))
         self._ask_repositories.add(ask.repository)
 
-    async def unsettled_asks(self, repository: str) -> list[Ask]:
-        return await self._tx.unsettled_asks(repository)
+    async def unsettled_asks(self, repository: str, *, bounded: bool = True) -> list[Ask]:
+        return await self._tx.unsettled_asks(repository, bounded=bounded)
 
     async def ask_comments(
         self, repository: str, issues: set[int]
@@ -648,7 +649,7 @@ class UnitOfWork:
         self, repository: str | None, human_login: str | None, stale_days: int, *, references: bool
     ) -> None:
         if repository is not None and (self._tick or repository in self._ask_repositories):
-            await reconcile_asks(self, repository, human_login, stale_days)
+            await reconcile_asks(self, repository, human_login, stale_days, bounded=references)
         if not references:
             return
         refs = await self._tx.pending_reference_asks() if self._tick else self._new_reference_asks
@@ -668,10 +669,12 @@ class UnitOfWork:
     async def save_lane(self, lane: Lane) -> None:
         from plotroom.core.evidence import REQUEST
 
+        # Removing targets disables the service but cannot retire a worker's dispatch.
         if (
             lane.state == "archived"
-            and self.jobs
-            and await self.jobs.store.outstanding(self.jobs.project, lane.id)
+            and self._job_project is not None
+            and isinstance(self._tx, RemoteJobWriter)
+            and await self._tx.remote_jobs.outstanding(self._job_project, lane.id)
         ):
             raise LedgerError("conflict", "reconcile outstanding remote jobs before archiving")
         check_conflicts = self.conflict_repository and not self._conflicts_changed

@@ -608,8 +608,8 @@ class SqliteTransaction:
     async def save_ask(self, ask: Ask) -> None:
         await asks_sql.save_ask(self._live(), ask)
 
-    async def unsettled_asks(self, repository: str) -> list[Ask]:
-        return await asks_sql.unsettled_asks(self._live(), repository)
+    async def unsettled_asks(self, repository: str, *, bounded: bool = True) -> list[Ask]:
+        return await asks_sql.unsettled_asks(self._live(), repository, bounded=bounded)
 
     async def ask_comment_histories(
         self, repository: str, issues: set[int]

@@ -6,8 +6,10 @@ from typing import Any
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from plotroom.adapters.store_sqlite.history_sql import pending_page, seek
 from plotroom.core.ask_checks import Ask, IssueComment, comment_time
 from plotroom.core.github_projection import ASK_COMMENT_HISTORY
+from plotroom.core.history import HistoryWindow
 
 _ASK_FROM_COMMENT = text(
     "SELECT * FROM human_asks WHERE repository = :repository AND comment_id = :comment_id"
@@ -24,17 +26,23 @@ _SAVE_ASK = text("""
 """)
 _LIST_ASKS = text("""
     SELECT ask.* FROM human_asks AS ask
-    WHERE NOT :stale_only OR EXISTS (
+    WHERE (ask.created_at, ask.id) > (:stamp, :id)
+      AND (ask.created_at, ask.id) <= (:end, :last)
+      AND (NOT :stale_only OR EXISTS (
         SELECT 1 FROM next_items AS item
-        WHERE item.subject_ref = ask.id AND item.kind = 'ask_stale' AND item.state != 'closed'
-    )
-    ORDER BY ask.created_at, ask.id
+        WHERE item.dedup_key = 'ask_stale:' || ask.id AND item.state != 'closed'
+    ))
+    ORDER BY ask.created_at, ask.id LIMIT :limit
 """)
 _PENDING_ISSUES = text(
     "SELECT DISTINCT issue FROM human_asks WHERE repository = :repository AND settled_by IS NULL"
 )
+_HIGHEST = text("""
+    SELECT max(id) FROM human_asks WHERE repository = :repository AND settled_by IS NULL
+""")
 _UNSETTLED = text("""
-    SELECT * FROM human_asks WHERE repository = :repository AND settled_by IS NULL ORDER BY id
+    SELECT * FROM human_asks WHERE repository = :repository AND settled_by IS NULL
+        AND id > :after AND id <= :until ORDER BY id LIMIT :limit
 """)
 _ASK_COMMENTS = text("""
     SELECT json_extract(records, '$[0].fields') AS fields
@@ -98,10 +106,12 @@ async def save_ask(connection: AsyncConnection, ask: Ask) -> None:
     )
 
 
-async def list_asks(connection: AsyncConnection, stale_only: bool) -> list[Ask]:
+async def list_asks(
+    connection: AsyncConnection, stale_only: bool, window: HistoryWindow
+) -> list[Ask]:
     return [
         ask_from_row(row)
-        for row in await connection.execute(_LIST_ASKS, {"stale_only": stale_only})
+        for row in await connection.execute(_LIST_ASKS, {"stale_only": stale_only, **seek(window)})
     ]
 
 
@@ -110,11 +120,22 @@ async def pending_ask_issues(connection: AsyncConnection, repository: str) -> se
     return {row.issue for row in rows}
 
 
-async def unsettled_asks(connection: AsyncConnection, repository: str) -> list[Ask]:
-    return [
-        ask_from_row(row)
-        for row in await connection.execute(_UNSETTLED, {"repository": repository})
-    ]
+async def unsettled_asks(
+    connection: AsyncConnection, repository: str, *, bounded: bool
+) -> list[Ask]:
+    if not bounded:
+        all_rows = await connection.execute(
+            text(
+                "SELECT * FROM human_asks WHERE repository=:repository "
+                "AND settled_by IS NULL ORDER BY id"
+            ),
+            {"repository": repository},
+        )
+        return [ask_from_row(row) for row in all_rows]
+    rows = await pending_page(
+        connection, f"asks.copies.{repository}", _HIGHEST, _UNSETTLED, repository=repository
+    )
+    return [ask_from_row(row) for row in rows]
 
 
 async def ask_comments(

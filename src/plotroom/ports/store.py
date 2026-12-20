@@ -13,6 +13,7 @@ from plotroom.core.claims import Claim
 from plotroom.core.events import Event
 from plotroom.core.github import FetchCursor, FetchRetry, GitHubSummary, PullRequest
 from plotroom.core.github_projection import GitHubResource
+from plotroom.core.history import FIRST_WINDOW, HistoryBatch, HistoryWindow
 from plotroom.core.lanes import Lane
 from plotroom.core.next_items import Item
 from plotroom.core.pulls import PullListing
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from plotroom.core.ask_checks import Ask, IssueComment
     from plotroom.core.budgets import Budget
     from plotroom.core.checklists import Checklist, FollowUpStep, ReminderStep
-    from plotroom.core.decision_log import DecisionLogRef, ReferenceKind
+    from plotroom.core.decision_log import DecisionLogRef
     from plotroom.core.evidence import EvidenceStore
     from plotroom.core.goal_projection import GoalFacts, StoredGoal
     from plotroom.core.human_queue import Decision
@@ -185,7 +186,7 @@ class Transaction(Protocol):
 
     async def goals_use_blockers(self) -> bool: ...
 
-    async def unsettled_asks(self, repository: str) -> list[Ask]: ...
+    async def unsettled_asks(self, repository: str, *, bounded: bool = True) -> list[Ask]: ...
 
     async def ask_comments(
         self, repository: str, issues: set[int]
@@ -474,13 +475,13 @@ class Store(Protocol):
 
     async def read_merge_gate(self, repository: str | None, number: int) -> GateSnapshot: ...
 
-    async def list_references(
-        self, kind: ReferenceKind, stale_only: bool = False
-    ) -> list[DecisionLogRef]: ...
+    async def list_decisions(
+        self, governs: str | None, window: HistoryWindow = FIRST_WINDOW
+    ) -> HistoryBatch[Decision | DecisionLogRef]: ...
 
-    async def list_decisions(self, governs: str | None) -> list[Decision]: ...
-
-    async def list_asks(self, stale_only: bool) -> list[Ask]: ...
+    async def list_asks(
+        self, stale_only: bool, window: HistoryWindow = FIRST_WINDOW
+    ) -> HistoryBatch[Ask | DecisionLogRef]: ...
 
     async def goals_use_blockers(self) -> bool: ...
 

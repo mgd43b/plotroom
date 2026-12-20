@@ -71,11 +71,16 @@ async def record_ask(
 
 
 async def reconcile_asks(
-    uow: UnitOfWork, repository: str | None, human_login: str | None, stale_days: int
+    uow: UnitOfWork,
+    repository: str | None,
+    human_login: str | None,
+    stale_days: int,
+    *,
+    bounded: bool,
 ) -> None:
     if repository is None:
         return
-    asks = await uow.unsettled_asks(repository)
+    asks = await uow.unsettled_asks(repository, bounded=bounded)
     if not asks:
         return
     numbers = {ask.issue for ask in asks}

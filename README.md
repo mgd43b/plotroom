@@ -305,12 +305,16 @@ Use the project settings below, replacing `myapp` with your project ID.
 This README describes `main`, which can be ahead of the [GitHub release], [PyPI package]
 and [GHCR image]. The [Helm OCI chart] ships separately.
 
-Tests for [larger setups](#for-larger-setups) used test servers and fixtures, including
-[150 open PRs](tests/test_github_scale.py). Live verification on a GitHub Enterprise Server,
-a merge queue and a remote worker fleet is still pending. Plotroom's own merge and branch
-update operations run only in test fixtures.
+Tests for [larger setups](#for-larger-setups) use test servers and fixtures, including
+[150 open PRs](tests/test_github_scale.py). The [reconnect test](tests/test_larger_setup_reconnect.py)
+checks delayed train landing and delivery of conflict prompts and evidence requests across
+two restarts at both 256 and 2,000 tokens per reply. Live verification on a GitHub Enterprise
+Server, a merge queue and a remote worker fleet is still pending. Plotroom's own merge and
+branch update operations run only in test fixtures.
 
-**Upgrading.** This release adds ledger migrations `0033` through `0039`. All seven are additive.
+**Upgrading.** Version 0.11.0 added ledger migrations `0033` through `0039`. Revision `0040`
+adds indexes for [decision and ask pages](docs/tools.md#page-through-decisions-and-asks)
+and pending ask checks.
 On startup Plotroom backs up each existing ledger in `migration-backups/` before applying
 pending migrations, even with the features off. A small setup needs no configuration change.
 
