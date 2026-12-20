@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0 (2026-12-20)
+
+## What's Changed
+* docs: record the seven larger setup retrospectives and closure decisions by @mgd43b in https://github.com/mgd43b/plotroom/pull/534
+* docs: record nine larger setup retrospective follow-ups by @mgd43b in https://github.com/mgd43b/plotroom/pull/545
+* fix: preserve GitHub diagnostics, board pagination and deployment progress by @mgd43b in https://github.com/mgd43b/plotroom/pull/546
+* feat: revalidate conflict advice and delayed train holds by @mgd43b in https://github.com/mgd43b/plotroom/pull/547
+* feat: preserve worker dispatches, page mixed histories and test reconnects by @mgd43b in https://github.com/mgd43b/plotroom/pull/548
+
+
+**Full Changelog**: https://github.com/mgd43b/plotroom/compare/v0.11.0...v0.12.0
+
 ## 0.11.0 (2026-12-19)
 
 ## What's Changed
