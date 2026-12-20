@@ -1,7 +1,8 @@
 """Ordered trains over temporary project ledgers and a synchronous queue double."""
 
+import sqlite3
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -47,7 +48,7 @@ from plotroom.core.trains import (
 )
 from plotroom.core.trigger_actions import SEND, DeliveryRoute
 from plotroom.core.unit_of_work import UnitOfWork
-from test_conflicts import Mirror, items
+from test_conflicts import Mirror, details, items
 from test_epic3_e2e import LocalPlotroom, tools
 from test_epic3_e2e import local_plotroom as local_plotroom
 from test_github_details import MAIN_SHA, NOW, REPO
@@ -497,6 +498,71 @@ async def board(
         await store.close()
 
 
+@pytest.mark.parametrize("move", ["head", "tip", "outside-train"])
+@pytest.mark.parametrize("now_conflicts", [False, True])
+async def test_restore_mirror_with_unchanged_candidates(
+    tmp_path: Path, move: str, now_conflicts: bool
+) -> None:
+    async def assign(ledger: Ledger, n: int) -> list[object]:
+        result = await ledger.execute(
+            "orchestrator",
+            "lane_start",
+            f"start-{n}",
+            {"lane": f"lane-{n}", "worker": "worker1", "branch": f"work/{n}", "work_items": []},
+        )
+        return result.result.get("textual_conflicts", [])
+
+    mirror = Mirror()
+    old = MAIN_SHA if move == "tip" else sha(1)
+    mirror.collisions = {sha(77) if now_conflicts else old}
+    async with board(tmp_path, mirror) as ledger:
+        await ledger.run("system", project_pulls)
+        if move == "outside-train":
+            await ledger.train_submit("clerk", INDEPENDENT)
+        while await ledger.refresh_conflicts():
+            pass
+        original = set(mirror.calls)
+        assert (sha(1), MAIN_SHA) in original
+        assert (sha(1), sha(2)) in original
+        if move != "head":
+            assert bool(await assign(ledger, 2)) != now_conflicts
+
+    async with board(tmp_path) as ledger:
+        if move == "tip":
+            await ledger.run("system", lambda u: project_pulls(u, tip=sha(77)))
+        else:
+            pull = replace(PULL, number=1, head_sha=sha(77), branch="work/1")
+            await ledger.run("system", lambda u: u.save_pull_request(pull))
+        assert not await ledger.refresh_conflicts()
+
+    mirror.calls.clear()
+    async with board(tmp_path, mirror) as ledger:
+        # Assignment itself refreshes ownership, so inspect the startup transaction first.
+        before = await details(ledger, 1)
+        for row in before:
+            moved = move != "tip" or "tip" in row
+            assert row["result"] == ("unknown" if moved else "clean")
+        assert not await items(ledger, WARNING)
+        if move != "head":  # Keep the original reproduction free of assignment writes.
+            assert not await assign(ledger, 2)
+        await ledger.refresh_conflicts()
+        assert sorted(mirror.calls) == sorted(
+            (a.replace(old, sha(77)), b.replace(old, sha(77))) for a, b in original if old in (a, b)
+        )
+        after = await details(ledger, 1)
+        for row in after:
+            collision = now_conflicts and (move != "tip" or "tip" in row)
+            assert row["result"] == ("conflict" if collision else "clean")
+        advice = await assign(ledger, 1)
+        warnings = await items(ledger, WARNING, "worker:worker1")
+        by_lane = {w.context["lane"]: w.context["comparisons"] for w in warnings}
+        assert by_lane.get("lane-1", []) == advice
+        assert len(advice) == sum(row["result"] == "conflict" for row in after)
+        if move != "head":
+            assert bool(by_lane.get("lane-2")) == now_conflicts
+            assert await assign(ledger, 2) == by_lane.get("lane-2", [])
+
+
 @pytest.mark.parametrize("advanced", [False, True])
 async def test_queue_only_collision_prompts_each_waiter_once_after_observation(
     tmp_path: Path,
@@ -566,6 +632,17 @@ async def test_queue_only_collision_prompts_each_waiter_once_after_observation(
         for prompt in prompts:
             assert prompt.context["merge_sha"] == FIRST.candidate_sha
             await ledger.execute("orchestrator", "ack", prompt.id, {"item": prompt.id})
+
+    def receipts() -> list[tuple[int, int, str]]:
+        with closing(sqlite3.connect(tmp_path / "test.db")) as db:
+            return db.execute(
+                "SELECT waiting, blocker, sha FROM conflict_landings ORDER BY waiting"
+            ).fetchall()
+
+    original = receipts()
+    assert [(n, sha) for n, _, sha in original] == [(n, double.tip) for n in (3, 4)]
+    async with board(tmp_path) as ledger:
+        await ledger.run("system", observe)
     async with board(tmp_path, mirror) as ledger:
         await ledger.run("system", observe)
         await ledger.refresh_conflicts()
@@ -577,6 +654,7 @@ async def test_queue_only_collision_prompts_each_waiter_once_after_observation(
         detail = await ledger.train_status("clerk", candidate_sha=FIRST.candidate_sha)
         assert detail["state"] == "landed"
         assert detail["result"] == asdict(PASS)
+    assert receipts() == original
 
 
 async def test_default_small_github_project_keeps_head_command_and_no_train_work(

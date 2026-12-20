@@ -20,12 +20,15 @@ from plotroom.core.merge_gate import (
     widen_for_cycle,
 )
 from plotroom.core.merge_lane import owning_lane
-from plotroom.core.next_items import ItemKind
+from plotroom.core.train_holds import HOLD_PREFIX
+from plotroom.core.train_holds import TRAIN_REVIEW as TRAIN_REVIEW
 from plotroom.core.trigger_actions import SEND
 from plotroom.ports.conflicts import Candidate
 
 if TYPE_CHECKING:
+    from plotroom.core.actions import Action
     from plotroom.core.github import PullRequest
+    from plotroom.core.outbox import OutboxMessage
     from plotroom.core.trigger_actions import DeliveryRoute
     from plotroom.core.unit_of_work import UnitOfWork
 
@@ -39,9 +42,6 @@ TRAIN_FIELDS = (
     FieldSpec("members", "array"),
     FieldSpec("state", "str"),
     FieldSpec("result", "object", required=False),
-)
-TRAIN_REVIEW = ItemKind(
-    "train_failure_review", 10, False, ("Identify the failed PR and route its hold",)
 )
 type TrainState = Literal["pending", "passed", "failed", "stale", "discarded", "landed"]
 
@@ -171,6 +171,8 @@ class FixtureTrainQueue(Protocol):
 
 
 class TrainStore(Protocol):
+    async def hold_action(self, key: str) -> Action | None: ...
+    async def staged_holds(self, now: str) -> tuple[OutboxMessage, ...]: ...
     async def get(self, repo: str, sha: str) -> Train | None: ...
     async def active(self, repo: str) -> tuple[Train, ...]:
         """In submission order, so each predecessor comes before its descendants."""
@@ -324,6 +326,7 @@ class TrainQueue:
         known = any(m.pr == culprit for m in train.pins.members)
         dispositions: dict[int, str] = {}
         owner = None
+        head = None
         for member in train.pins.members:
             pull = await self.uow.pull_request(self.repo, member.pr)
             eligible = pull and pull.complete and pull.state == "open"
@@ -333,13 +336,15 @@ class TrainQueue:
                 status = "held"
                 if pull and eligible and pull.head_sha == member.head_sha:
                     owner = owning_lane(pull, await self.uow.active_lanes())
+                    head = member.head_sha
             else:
                 status = "queued" if eligible else "closed"
             dispositions[member.pr] = status
         await self.store.transition(train, dispositions)
         cause = await self._audit(train, dispositions)
         if failed:
-            if owner and owner.worker in self.routes:
+            if owner and (route := self.routes.get(owner.worker)):
+                routing = self.uow.hold_routing
                 message = (
                     f"Hold PR #{culprit} on lane {owner.id}. "
                     f"Train {train.pins.candidate_sha} failed."
@@ -347,12 +352,28 @@ class TrainQueue:
                 await self.uow.enqueue_action(
                     cause,
                     SEND,
-                    {"worker": owner.worker, "text": message},
-                    stable_key=f"{SEND}:train_hold:{self.repo}:{train.pins.candidate_sha}:{culprit}",
+                    {
+                        "worker": owner.worker,
+                        "lane": owner.id,
+                        "text": message,
+                        "channel": route.channel,
+                        "destination": route.destination,
+                        "board": routing.board
+                        if routing and route.channel == "switchboard"
+                        else None,
+                        "repository": self.repo,
+                        "candidate_sha": train.pins.candidate_sha,
+                        "pr": culprit,
+                        "head_sha": head,
+                    },
+                    stable_key=f"{HOLD_PREFIX}{self.repo}:{train.pins.candidate_sha}:{culprit}",
                 )
             else:
                 await self.uow.raise_item(
-                    TRAIN_REVIEW.name, cause.upstream_id, "orchestrator", cause.fields
+                    TRAIN_REVIEW.name,
+                    cause.upstream_id,
+                    "orchestrator",
+                    {**cause.fields, "lane": owner.id if owner else None, "pr": culprit},
                 )
 
     async def reconcile(self) -> None:

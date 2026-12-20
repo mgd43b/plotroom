@@ -90,7 +90,16 @@ come from normal reads and reset at restart. The server must support REST versio
 `2026-03-10` and the GraphQL fields used by each read. If a merge commit is absent from
 GraphQL, Plotroom requests that PR with REST version `2022-11-28`. Unavailable endpoints,
 unsupported API versions, access failures and rate limits can prevent a complete read.
-The merge gate refuses incomplete required evidence.
+The merge gate refuses incomplete required evidence. A missing scale field stays in the
+operation report until that PR returns a complete summary, even if the batches change.
+HTTP 400 and 410 alone do not establish a version mismatch. Check the selected REST
+version before changing configuration.
+
+If the board cannot fit the full report alongside a lane identity, the capabilities
+section gives the number of `failed_operations` and sets `details_omitted` to true.
+Several affected PRs can count as one failed operation. To fit more detail in future
+snapshots, raise the top-level `snapshot_budget` setting. Restarting clears the report,
+so failures appear again only when a new read observes them.
 
 The event log binds a project to its origin. Older GitHub history without a binding belongs
 to github.com. Use a separate, fresh project for loopback fixtures too.
@@ -232,6 +241,24 @@ body, signature and secret are never logged. `snapshot().github.last_webhook_pol
 process last started a woken poll; it is absent until the first. `/readyz` does not change. How to
 expose the path is under [receive GitHub webhooks](running.md#receive-github-webhooks).
 
+### Deployment status observations
+
+The GitHub reader records [REST statuses](https://docs.github.com/en/rest/deployments/statuses)
+and their [GraphQL equivalents](https://docs.github.com/en/graphql/reference/deployments#deploymentstatusstate)
+in lowercase. Repeated reads of a status ID on the same deployment record one event.
+
+| State in a status row | Effect |
+| --- | --- |
+| `success` | Finished successfully |
+| `failure`, `error`, `inactive` | Finished without recording success |
+| `pending`, `queued`, `in_progress`, `waiting` | Unfinished, including GraphQL `WAITING` |
+| `abandoned`, `active`, `destroyed` | Ignored because they describe the deployment itself |
+| Unknown | Skipped with a per-poll count for each safe token |
+
+Only finished statuses can fire `deploy_finished`. In scheduled polls, an unreadable or ignored
+newest row keeps the deployment eligible for follow-up. Unsafe tokens are redacted and excess
+distinct values are grouped. The states accepted by worker reports are unchanged.
+
 ## Textual conflict advice
 
 To enable predictions for one project, set `conflict_mirror` in its existing GitHub table.
@@ -254,7 +281,10 @@ Each pass checks up to 32 comparisons and 8 pending links with at most four conc
 commands. Each command has ten seconds. An unfinished check, missing object or timeout leaves
 the result `unknown` for another pass. Before reporting `clean`, Plotroom checks that both heads'
 trees and blobs are available, even for a fast-forward. It reuses completed results while the
-pins match.
+pins match. When the mirror is reenabled, Plotroom checks the stored pins before showing
+advice. Changed pairs stay `unknown` until the mirror checks them again. Retrying
+`lane_start` returns the original assignment with current advice when enabled. With the mirror
+off, the reply omits any warnings stored in the receipt.
 A changed default tip invalidates comparisons against that tip and its candidate. Independent
 PR pairs still use their two heads. At 150 open PRs there are 11,175 pairs and 150 default-tip
 checks, so the first pass gives partial coverage. Git runs outside the ledger writer.
